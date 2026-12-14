@@ -1,0 +1,21 @@
+# Cloud worker. Started by infra/worker/install.sh on an Ubuntu server.
+# KODO_HOME uses the same path on the host and in the container, because the
+# check containers are siblings that bind-mount mission folders by host path.
+services:
+  worker:
+    build:
+      context: ../..
+      dockerfile: infra/worker/Dockerfile
+    restart: unless-stopped
+    env_file: /etc/kodo/worker.env
+    environment:
+      KODO_HOME: /srv/kodo
+      GITHUB_KEY_FILE: /run/secrets/kodo-app.pem
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /srv/kodo:/srv/kodo
+      - /etc/kodo/kodo-app.pem:/run/secrets/kodo-app.pem:ro
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

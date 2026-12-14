@@ -62,3 +62,9 @@ Les adaptateurs REST, OpenAPI et MCP utilisent uniquement les URL et paramètres
 ## Écran Connexion
 
 Kodo s’ouvre toujours sur l’écran **Connexion** ([connect.tsx](../web/app/connect.tsx)). Il lit `GET /api/status`, public et sans secret, qui indique pour chaque service s’il est prêt : Supabase Auth, PostgreSQL, Redis, PROJECTS, MODELS, GitHub App et le worker (battement Redis toutes les 15 s). Le studio n’est accessible que lorsque tous les services requis sont prêts et, hors démo, après connexion ou création de compte Supabase. L’URL Supabase et la clé anon, publiques par conception, sont transmises par ce statut : il suffit de définir l’URL (`SUPABASE_URL` ou `NEXT_PUBLIC_SUPABASE_URL`) et la clé publique (`SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_ANON_KEY` ou leurs variantes `NEXT_PUBLIC_*`), sans rebuild du frontend. L’entrée **Connexion** du panneau latéral rouvre cet écran.
+
+## Worker cloud
+
+Le worker a besoin d’un démon Docker pour isoler chaque contrôle : il tourne donc sur un petit serveur Ubuntu 24.04 (Hetzner, DigitalOcean, Scaleway…), pas sur Vercel. [infra/worker/install.sh](../infra/worker/install.sh) installe Docker, demande la clé `.pem` de la GitHub App et les trois secrets (`DATABASE_URL`, `REDIS_URL`, `LITELLM_KEY`), clone le dépôt privé avec un jeton temporaire de la GitHub App, puis démarre [compose.yaml](../infra/worker/compose.yaml) avec redémarrage automatique. Les secrets restent dans `/etc/kodo` (mode 600). Relancer le script met le worker à jour depuis `main`.
+
+Le conteneur du worker accède au socket Docker de l’hôte : réserver ce serveur à Kodo. Les conteneurs de contrôle restent sans réseau, en lecture seule et sans privilèges.
