@@ -33,11 +33,10 @@ def auth(authorization: str = Header("")):
         return "demo"
     if not authorization.startswith("Bearer "):
         raise HTTPException(401, "Connexion requise")
-    if not all(
+    url, key = status.supabase()
+    if not url or not key or not all(
         os.getenv(k)
         for k in (
-            "SUPABASE_URL",
-            "SUPABASE_ANON_KEY",
             "DATABASE_URL",
             "REDIS_URL",
             "PROJECTS",
@@ -45,9 +44,9 @@ def auth(authorization: str = Header("")):
     ):
         raise HTTPException(503, "Serveur à configurer · Supabase, Redis et projets")
     r = httpx.get(
-        os.environ["SUPABASE_URL"] + "/auth/v1/user",
+        url + "/auth/v1/user",
         headers={
-            "apikey": os.environ["SUPABASE_ANON_KEY"],
+            "apikey": key,
             "Authorization": authorization,
         },
         timeout=8,

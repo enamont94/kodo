@@ -7,6 +7,21 @@ import time
 from . import gateway, store
 
 
+def supabase():
+    """Supabase URL and public key (anon or sb_publishable_), any accepted name."""
+    def first(*names):
+        return next((os.environ[n] for n in names if os.getenv(n)), "")
+
+    url = first("SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL").rstrip("/")
+    key = first(
+        "SUPABASE_PUBLISHABLE_KEY",
+        "SUPABASE_ANON_KEY",
+        "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+        "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    )
+    return url, key
+
+
 def _check(key, label, ok, detail, where="app", required=True):
     return {
         "id": key,
@@ -60,7 +75,7 @@ def _models():
 
 def report():
     demo = store.demo()
-    url, anon = os.getenv("SUPABASE_URL", ""), os.getenv("SUPABASE_ANON_KEY", "")
+    url, anon = supabase()
     beat = store.last_beat()
     worker_ok = beat and time.time() - beat < 90
     worker = _check(
@@ -94,7 +109,7 @@ def report():
                 "account",
                 "Compte · Supabase Auth",
                 url and anon,
-                "Prêt" if url and anon else "SUPABASE_URL et SUPABASE_ANON_KEY manquantes",
+                "Prêt" if url and anon else "URL et clé publique Supabase manquantes",
             ),
             _check("database", "Base de données", db_ok, db_detail),
             _check("queue", "File de tâches", q_ok, q_detail),

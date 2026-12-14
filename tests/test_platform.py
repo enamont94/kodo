@@ -170,7 +170,9 @@ def test_public_status_demo(client):
 
 
 def test_public_status_reports_missing_config_without_secrets(tmp_path, monkeypatch):
-    for k in ("KODO_DEMO", "SUPABASE_URL", "SUPABASE_ANON_KEY", "DATABASE_URL",
+    for k in ("KODO_DEMO", "SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_PUBLISHABLE_KEY",
+              "NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+              "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY", "DATABASE_URL",
               "REDIS_URL", "PROJECTS", "MODELS", "GITHUB_APP_ID"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("KODO_HOME", str(tmp_path))
@@ -184,6 +186,12 @@ def test_public_status_reports_missing_config_without_secrets(tmp_path, monkeypa
         s = c.get("/status").json()
         assert s["auth"] == {"url": "https://x.supabase.co", "anon_key": "anon"}
         assert c.get("/studio").status_code == 401
+        for k in ("SUPABASE_URL", "SUPABASE_ANON_KEY"):
+            monkeypatch.delenv(k)
+        monkeypatch.setenv("NEXT_PUBLIC_SUPABASE_URL", "https://y.supabase.co/")
+        monkeypatch.setenv("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY", "sb_publishable_x")
+        s = c.get("/status").json()
+        assert s["auth"] == {"url": "https://y.supabase.co", "anon_key": "sb_publishable_x"}
 
 
 def test_worker_heartbeat(client):
