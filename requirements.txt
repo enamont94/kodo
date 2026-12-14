@@ -4,4 +4,5 @@ httpx>=0.29,<1
 PyJWT[crypto]>=2.13,<3
 redis>=6,<9
 psycopg[binary]>=3.2,<4
-openhands-sdk==1.70.0
+pywebpush>=2,<3
+pillow>=13,<14

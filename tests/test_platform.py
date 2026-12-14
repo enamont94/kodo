@@ -1,0 +1,161 @@
+import json
+
+import pytest
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+
+from server import api, hub, store, worker
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("KODO_DEMO", "1")
+    monkeypatch.setenv("KODO_HOME", str(tmp_path))
+    with TestClient(api.app) as c:
+        yield c
+
+
+mission = dict(
+    repo="local/bonjour",
+    branch="main",
+    model="Git local",
+    prompt="Remplace Bonjour par Salut",
+)
+
+
+def test_trace_resume_and_detached_files(client, monkeypatch):
+    i = client.post("/jobs", json=mission).json()["id"]
+    url = "/jobs/" + i
+    assert client.post(url + "/pause").status_code == 200
+    worker.run(i)
+    assert store.get(i)["state"] == "paused"
+    assert client.post(url + "/resume").status_code == 200
+    worker.run(i)
+    j = client.get(url).json()
+    assert j["state"] == "pushed" and j["steps"][-1]["status"] == "completed"
+    assert {s["kind"] for s in j["steps"]} >= {
+        "database",
+        "git",
+        "test",
+        "file",
+        "security",
+        "repository",
+    }
+    assert any(s.get("proof") == j["sha"] and s["duration"] >= 0 for s in j["steps"])
+    (store.root() / i / "repo").rename(store.root() / "detached")
+    assert "Salut" in client.get(url + "/files?path=index.html").json()["content"]
+    assert client.get(url + "/files?path=.env").json()["content"] == ""
+
+
+def test_no_mutations_question(client):
+    i = client.post("/jobs", json={**mission, "ask": True}).json()["id"]
+    worker.run(i)
+    j = store.get(i)
+    assert j["state"] == "answered" and "sha" not in j
+    n = client.post("/jobs", json={**mission, "parent": i}).json()["id"]
+    assert store.get(n)["thread"][0]["answer"] == j["answer"]
+    assert client.post("/jobs", json={**mission, "parent": "bad"}).status_code == 404
+
+
+def test_policy(client, monkeypatch):
+    assert (
+        client.post("/jobs", json={**mission, "services": ["gmail"]}).status_code == 403
+    )
+    assert (
+        client.post(
+            "/connections",
+            json={"name": "test", "repo": mission["repo"], "url": "http://localhost"},
+        ).status_code
+        == 403
+    )
+    assert client.post("/push", json={}).status_code == 409
+    assert client.post("/hooks/bad", json={}).status_code == 403
+    assert (
+        client.post(
+            "/capture",
+            content=b"invalid",
+            headers={"Content-Type": "application/octet-stream"},
+        ).status_code
+        == 422
+    )
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    assert not store.demo()
+
+
+def test_discovery_and_revoke(monkeypatch, client):
+    config = {
+        "type": "openapi",
+        "url": "https://example.org/schema",
+        "read": {
+            "status": {
+                "path": "/status",
+                "url": "https://example.org/status",
+                "fields": ["state"],
+                "keywords": ["build"],
+            }
+        },
+    }
+    monkeypatch.setenv("KODO_VAULT_KEY", Fernet.generate_key().decode())
+    monkeypatch.setattr(hub, "service", lambda *a: config)
+
+    def fetch(method, url, headers, **kwargs):
+        assert method == "GET" and headers["Authorization"] == "Bearer test-fixture"
+        if url.endswith("/schema"):
+            return {
+                "paths": {
+                    "/status": {"get": {"operationId": "status"}},
+                    "/delete": {"post": {"operationId": "delete"}},
+                }
+            }, {}
+        return {"state": "ok", "secret": "private"}, {}
+
+    monkeypatch.setattr(hub, "request", fetch)
+    assert list(hub.connect("demo", "repo", "svc", config["url"], "test-fixture")) == [
+        "status"
+    ]
+    assert "test-fixture" not in json.dumps(store.setting("demo", "hub/repo/svc"))
+    j = {
+        "repo": "repo",
+        "id": "a",
+        "owner": "demo",
+        "services": ["svc"],
+        "prompt": "build",
+    }
+    assert hub.context(j, {"connections": {"svc": config}}) == {
+        "svc/status": {"state": "ok"}
+    }
+    hub.connect("demo", "repo", "svc", "", "", True)
+    with pytest.raises(ValueError):
+        hub.context(j, {"connections": {"svc": config}})
+
+
+def test_pause_after_patch(client, monkeypatch):
+    from server import checks
+
+    i = client.post("/jobs", json=mission).json()["id"]
+    patch = checks.patch
+
+    def pause(p, edits):
+        patch(p, edits)
+        assert client.post(f"/jobs/{i}/pause").status_code == 200
+
+    monkeypatch.setattr(checks, "patch", pause)
+    worker.run(i)
+    assert store.get(i)["state"] == "paused" and store.get(i)["patched"]
+    client.post(f"/jobs/{i}/resume")
+    worker.run(i)
+    assert store.get(i)["state"] == "pushed"
+
+
+def test_v_config():
+    from pathlib import Path
+
+    config = json.loads(Path("vercel.json").read_text())
+    assert config["rewrites"] == [
+        {"source": "/(.*)", "destination": {"service": "web"}}
+    ]
+    assert config["services"]["web"]["bindings"] == [
+        {"type": "service", "service": "app", "format": "url", "env": "KODO_API_URL"}
+    ]
+    assert config["services"]["app"]["entrypoint"] == "server.api:app"
+    assert "KODO_API_URL" not in Path(".env.example").read_text()

@@ -1,0 +1,1247 @@
+"use client";
+import {
+  useState,
+  useEffect,
+  useRef,
+  Fragment,
+  type PointerEvent,
+} from "react";
+import { createClient, type Session } from "@supabase/supabase-js";
+import { motion } from "framer-motion";
+import dynamic from "next/dynamic";
+import * as Dialog from "@radix-ui/react-dialog";
+import {
+  ArrowUp,
+  PanelLeft,
+  PanelRight,
+  Plus,
+  FolderGit2,
+  GitBranch,
+  ChevronDown,
+  Paperclip,
+  Settings2,
+  Terminal,
+  FileCode2,
+  GitCompare,
+  Monitor,
+  X,
+  Check,
+  Box,
+  SquarePen,
+  Braces,
+  Type,
+  Palette,
+  ShieldCheck,
+  Cpu,
+  MessageSquare,
+  Mic,
+  Moon,
+  Sun,
+  Plug,
+  Network,
+  Bell,
+  AudioLines,
+  PanelTop,
+  Menu,
+  ChevronRight,
+  Workflow,
+} from "lucide-react";
+import { Button } from "./button";
+import {
+  labels,
+  active,
+  type Studio,
+  type Job,
+  type Connection,
+} from "./types";
+const Graph = dynamic(() => import("./graph"), { ssr: false });
+const Code = dynamic(() => import("./code"), { ssr: false });
+const Console = dynamic(() => import("./terminal"), { ssr: false });
+const base = process.env.NEXT_PUBLIC_NATIVE_ORIGIN || "";
+const sb = process.env.NEXT_PUBLIC_SUPABASE_URL
+  ? createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    )
+  : null;
+const tabs = [
+  ["Graphe", Network],
+  ["Diff", GitCompare],
+  ["Fichiers", FileCode2],
+  ["Terminal", Terminal],
+  ["Aperçu", Monitor],
+] as const;
+const examples = [
+  [Type, "Modifier le titre", "Remplace Bonjour par Bienvenue"],
+  [Palette, "Changer le fond", "Remplace #fff7ed par #e0f2fe"],
+  [
+    Braces,
+    "Ajuster le texte",
+    "Remplace Mon premier projet par Créé avec Kodo",
+  ],
+] as const;
+const actions: Record<string, string[][]> = {
+  queued: [
+    ["pause", "Pause"],
+    ["stop", "Arrêter"],
+  ],
+  running: [
+    ["pause", "Pause"],
+    ["stop", "Arrêter"],
+  ],
+  paused: [
+    ["resume", "Reprendre"],
+    ["stop", "Arrêter"],
+  ],
+  review: [
+    ["approve", "Approuver et publier"],
+    ["stop", "Annuler"],
+  ],
+  pr_open: [["merge", "Fusionner"]],
+  merged: [["rollback", "Préparer le revert"]],
+  pushed: [["rollback", "Annuler par revert"]],
+  failed: [["retry", "Réessayer"]],
+  stopped: [["retry", "Réessayer"]],
+  interrupted: [["retry", "Réessayer"]],
+};
+function Mark() {
+  return <span className="mark" />;
+}
+function Select({
+  icon: Icon,
+  label,
+  options,
+  value,
+  change,
+}: {
+  icon: typeof Box;
+  label: string;
+  options: string[];
+  value: string;
+  change: (v: string) => void;
+}) {
+  return (
+    <label className="pick">
+      <Icon />
+      <span>{value || label}</span>
+      <ChevronDown size={13} />
+      <select
+        aria-label={label}
+        value={value}
+        onChange={(e) => change(e.target.value)}
+      >
+        {options.map((x) => (
+          <option key={x}>{x}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
+function Login() {
+  const [err, set] = useState("");
+  return (
+    <form
+      className="login"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const f = new FormData(e.currentTarget);
+        const { error } = await sb!.auth.signInWithPassword({
+          email: String(f.get("email")),
+          password: String(f.get("password")),
+        });
+        if (error) set(error.message);
+      }}
+    >
+      <Mark />
+      <h2>Connexion à Kodo</h2>
+      <input name="email" placeholder="E-mail" type="email" required />
+      <input
+        name="password"
+        placeholder="Mot de passe"
+        type="password"
+        required
+      />
+      <Button>Se connecter</Button>
+      {err}
+    </form>
+  );
+}
+function Hero() {
+  return (
+    <div className="hero">
+      <svg viewBox="0 0 640 164" aria-hidden="true">
+        {[1, -1].map((n) => (
+          <g key={n} transform={n === 1 ? "" : "translate(640,0) scale(-1,1)"}>
+            {[
+              "M32 82 H314",
+              "M92 37 H176 Q182 37 187 42 L208 63 Q213 68 220 68 H307",
+              "M148 127 H209 Q214 127 219 122 L240 101 Q245 96 251 96 H309",
+              "M190 13 H218 L256 51 H310",
+              "M56 113 H138 L157 94 H200",
+            ].map((d, i) => (
+              <g key={d}>
+                <path d={d} />
+                <circle
+                  cx={[32, 92, 148, 190, 56][i]}
+                  cy={[82, 37, 127, 13, 113][i]}
+                  r={i < 3 ? 4 : 2.5}
+                />
+              </g>
+            ))}
+          </g>
+        ))}
+      </svg>
+      <Mark />
+    </div>
+  );
+}
+export default function App() {
+  const [auth, login] = useState<Session | null>(null),
+    [data, set] = useState<Studio>(),
+    [repo, R] = useState(""),
+    [branch, B] = useState(""),
+    [model, M] = useState(""),
+    [prompt, P] = useState(""),
+    [file, F] = useState<{ name: string; body: string }>(),
+    [err, E] = useState(""),
+    [side, S] = useState(false),
+    [id, I] = useState(""),
+    [job, J] = useState<Job>(),
+    [tab, T] = useState(0),
+    [filter, Q] = useState(""),
+    [query, U] = useState(""),
+    [semantic, sem] = useState(false),
+    [deploy, D] = useState(""),
+    [files, L] = useState<string[]>([]),
+    [code, C] = useState(""),
+    [pending, W] = useState(false),
+    [reload, H] = useState(0),
+    [light, theme] = useState(false),
+    [right, V] = useState(false),
+    [center, Z] = useState(true),
+    [ask, A] = useState(false),
+    [modal, show] = useState(""),
+    [network, N] = useState(true),
+    [recording, rec] = useState(false),
+    [services, enable] = useState<string[]>([]),
+    [widths, resize] = useState([245, 430]);
+  const input = useRef<HTMLInputElement>(null),
+    box = useRef<HTMLTextAreaElement>(null),
+    speech = useRef<{ stop: () => void } | null>(null),
+    bottom = useRef<HTMLDivElement>(null);
+  const cfg = data?.projects[repo],
+    demo = data?.demo;
+  function select(k: string, d = data) {
+    R(k);
+    B(d?.projects[k]?.branches[0] || "");
+    M(d?.projects[k]?.models[0] || "");
+    enable([]);
+  }
+  async function request(path: string, body?: unknown, signal?: AbortSignal) {
+    const host = base + "/api";
+    const raw = body instanceof File;
+    const r = await fetch(host + path, {
+      headers: {
+        ...(body
+          ? {
+              "Content-Type": raw
+                ? "application/octet-stream"
+                : "application/json",
+            }
+          : {}),
+        ...(auth ? { Authorization: "Bearer " + auth.access_token } : {}),
+      },
+      method: body ? "POST" : "GET",
+      body: raw ? body : body ? JSON.stringify(body) : undefined,
+      signal,
+    });
+    if (!r.ok) {
+      const msg = (await r.json().catch(() => ({}))).detail;
+      throw Error(
+        typeof msg === "string" ? msg : "Requête refusée (" + r.status + ")",
+      );
+    }
+    return r;
+  }
+  async function api(path: string, body?: unknown, signal?: AbortSignal) {
+    return (await request(path, body, signal)).json();
+  }
+  function fail(e: unknown) {
+    if (e instanceof Error && e.name !== "AbortError")
+      E(
+        e.message === "Failed to fetch"
+          ? "Serveur inaccessible. Vérifiez la connexion."
+          : e.message,
+      );
+  }
+  function refresh() {
+    api("/studio")
+      .then((d: Studio) => {
+        set(d);
+        if (!repo) select(Object.keys(d.projects)[0] || "", d);
+      })
+      .catch(fail);
+  }
+  useEffect(() => {
+    S(innerWidth >= 920);
+    theme(localStorage.theme === "light");
+    const viewport = () => {
+      document.documentElement.style.setProperty(
+        "--vh",
+        (visualViewport?.height || innerHeight) + "px",
+      );
+      document.documentElement.style.setProperty(
+        "--top",
+        (visualViewport?.offsetTop || 0) + "px",
+      );
+    };
+    viewport();
+    visualViewport?.addEventListener("resize", viewport);
+    visualViewport?.addEventListener("scroll", viewport);
+    const offline = () => N(false),
+      online = () => {
+        N(true);
+        E("");
+        H((n) => n + 1);
+      };
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", online);
+    const fromURL = new URLSearchParams(location.search).get("job");
+    if (fromURL && /^[a-f0-9]{32}$/.test(fromURL)) I(fromURL);
+    if ("serviceWorker" in navigator && location.protocol !== "capacitor:")
+      navigator.serviceWorker.register("/sw.js").catch(fail);
+    const sub = sb?.auth.onAuthStateChange((_, s) => login(s));
+    return () => {
+      sub?.data.subscription.unsubscribe();
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", online);
+      visualViewport?.removeEventListener("resize", viewport);
+      visualViewport?.removeEventListener("scroll", viewport);
+    };
+  }, []);
+  useEffect(() => {
+    document.documentElement.dataset.theme = light ? "light" : "dark";
+  }, [light]);
+  useEffect(() => {
+    if (!sb || auth) refresh();
+  }, [auth, reload]);
+  useEffect(() => {
+    if (!id || (sb && !auth)) return;
+    const ctrl = new AbortController();
+    async function read() {
+      let delay = 700;
+      while (!ctrl.signal.aborted) {
+        try {
+          const r = await request(
+            "/jobs/" + id + "/events",
+            undefined,
+            ctrl.signal,
+          );
+          const reader = r
+            .body!.pipeThrough(new TextDecoderStream())
+            .getReader();
+          let buf = "",
+            last = "";
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += value;
+            const parts = buf.split("\n\n");
+            buf = parts.pop() || "";
+            for (const line of parts)
+              if (line.startsWith("data: ") && !ctrl.signal.aborted) {
+                const j: Job = JSON.parse(line.slice(6));
+                last = j.state || "";
+                N(true);
+                J(j);
+                R(j.repo);
+                B(j.branch);
+                M(j.model || "");
+                delay = 700;
+              }
+          }
+          if (last && !active(last)) {
+            refresh();
+            return;
+          }
+        } catch (e) {
+          if (ctrl.signal.aborted) return;
+          if (
+            e instanceof Error &&
+            !/fetch|network|terminat|load failed/i.test(e.message)
+          ) {
+            fail(e);
+            return;
+          }
+          N(false);
+        }
+        await new Promise((r) => setTimeout(r, delay));
+        delay = Math.min(10000, delay * 2);
+      }
+    }
+    read();
+    return () => ctrl.abort();
+  }, [id, reload, auth]);
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: "end" });
+  }, [job?.state, id]);
+  useEffect(() => {
+    if (tab !== 2 || !id) return;
+    const c = new AbortController();
+    const timer = setTimeout(
+      () =>
+        api(
+          "/jobs/" +
+            id +
+            "/files?q=" +
+            encodeURIComponent(query) +
+            "&semantic=" +
+            semantic,
+          undefined,
+          c.signal,
+        )
+          .then((x) => L(x.files || []))
+          .catch(fail),
+      200,
+    );
+    return () => {
+      clearTimeout(timer);
+      c.abort();
+    };
+  }, [id, query, semantic, tab, job?.state]);
+  function open(i = "") {
+    E("");
+    D("");
+    J(undefined);
+    I(i);
+    T(0);
+    C("");
+    L([]);
+    U("");
+    P("");
+    F(undefined);
+    enable([]);
+    H((n) => n + 1);
+    Z(true);
+    V(!!i && innerWidth >= 920);
+    if (innerWidth < 920) S(false);
+    history.replaceState(null, "", i ? "/?job=" + i : "/");
+  }
+  async function send(action = "") {
+    if (pending) return;
+    if (
+      ["approve", "merge", "approve_auto", "rollback"].includes(action) &&
+      !confirm(
+        (
+          {
+            approve: "Publier ce diff et ouvrir une PR ?",
+            merge: "Fusionner la PR sur " + branch + " ?",
+            approve_auto: "Publier et tenter une fusion protégée ?",
+            rollback: "Créer un commit inverse sur une branche dédiée ?",
+          } as Record<string, string>
+        )[action],
+      )
+    )
+      return;
+    E("");
+    W(true);
+    try {
+      const result = action
+        ? await api("/jobs/" + id + "/" + action, {})
+        : await api("/jobs", {
+            repo,
+            branch,
+            model,
+            prompt,
+            ask,
+            parent: job?.repo === repo && job.branch === branch ? id : "",
+            services,
+            attachment: file?.body || "",
+          });
+      if (action && result.id === id) H((n) => n + 1);
+      else open(result.id);
+    } catch (e) {
+      fail(e);
+    } finally {
+      W(false);
+    }
+  }
+  async function attach(f: File) {
+    try {
+      if (f.size > 3000000) throw Error("3 Mo maximum");
+      const image = /^image\/(png|jpeg|webp)$/.test(f.type);
+      if (
+        !image &&
+        (!/^[^.]+\.(md|txt|ts|js|py|css|html|json)$/i.test(f.name) ||
+          f.size > 12000)
+      )
+        throw Error("Document texte de 12 Ko maximum");
+      F({
+        name: f.name,
+        body: image ? (await api("/capture", f)).text : await f.text(),
+      });
+      show("Document joint");
+    } catch (e) {
+      fail(e);
+    }
+  }
+  function dictate() {
+    if (recording) {
+      speech.current?.stop();
+      return;
+    }
+    type Voice = {
+      lang: string;
+      start: () => void;
+      stop: () => void;
+      onresult: (e: { results: { transcript: string }[][] }) => void;
+      onend: () => void;
+      onerror: () => void;
+    };
+    const w = window as Window & {
+      SpeechRecognition?: new () => Voice;
+      webkitSpeechRecognition?: new () => Voice;
+    };
+    const Engine = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!Engine)
+      return E("Dictée indisponible ici. Utilisez le micro du clavier.");
+    if (
+      !sessionStorage.voice &&
+      !confirm(
+        "La dictée de votre navigateur peut envoyer l’audio à son fournisseur. Continuer ?",
+      )
+    )
+      return;
+    sessionStorage.voice = "yes";
+    const voice = new Engine();
+    voice.lang = "fr-FR";
+    voice.onresult = (e) =>
+      P((v) => (v + " " + e.results[0][0].transcript).trim().slice(0, 5000));
+    voice.onend = () => rec(false);
+    voice.onerror = () => E("Micro indisponible");
+    speech.current = voice;
+    voice.start();
+    rec(true);
+  }
+  async function push() {
+    try {
+      if (!("PushManager" in window))
+        throw Error("Push indisponible sur ce navigateur");
+      const reg = await navigator.serviceWorker.ready;
+      if (data?.subscribed) {
+        await (await reg.pushManager.getSubscription())?.unsubscribe();
+        await api("/push", {});
+      } else {
+        const key = data!.push.replace(/-/g, "+").replace(/_/g, "/");
+        const sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: Uint8Array.from(atob(key), (c) =>
+            c.charCodeAt(0),
+          ),
+        });
+        await api("/push", sub.toJSON());
+      }
+      refresh();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  async function connect(conn: Connection, form: FormData, disconnect = false) {
+    try {
+      await api("/connections", {
+        name: conn.name,
+        repo,
+        url: form.get("url") || conn.url,
+        token: form.get("token") || "",
+        disconnect,
+      });
+      refresh();
+      enable([]);
+      show("");
+    } catch (e) {
+      show("");
+      fail(e);
+    }
+  }
+  function drag(e: PointerEvent, index: number) {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const node = e.currentTarget as HTMLElement;
+    node.onpointermove = (ev) =>
+      resize((old) =>
+        old.map((n, k) =>
+          k === index
+            ? Math.max(
+                index ? 300 : 195,
+                Math.min(
+                  index ? innerWidth * 0.53 : innerWidth * 0.28,
+                  index ? innerWidth - ev.clientX : ev.clientX,
+                ),
+              )
+            : n,
+        ),
+      );
+    node.onlostpointercapture = () => (node.onpointermove = null);
+  }
+  if (sb && !auth) return <Login />;
+  const state = job?.state || "",
+    ready = !!model && !pending && prompt.trim().length >= 3 && !active(state);
+  const tools =
+    cfg?.connections.filter((c) => Object.keys(c.tools).length) || [];
+  return (
+    <main
+      style={
+        {
+          "--side": widths[0] + "px",
+          "--right": widths[1] + "px",
+        } as React.CSSProperties
+      }
+    >
+      {side && (
+        <>
+          <div className="curtain" onClick={() => S(false)} />
+          <aside>
+            <div className="brand">
+              <Mark />
+              KODO
+              <button aria-label="Masquer le panneau" onClick={() => S(false)}>
+                <PanelLeft />
+              </button>
+            </div>
+            <Button variant="outline" className="new" onClick={() => open()}>
+              <SquarePen />
+              Nouvelle mission
+              <Plus />
+            </Button>
+            <h3>Projets</h3>
+            {Object.keys(data?.projects || {}).map((k) => (
+              <button
+                key={k}
+                className={"item " + (repo === k ? "sel" : "")}
+                onClick={() => {
+                  open();
+                  select(k);
+                }}
+              >
+                <FolderGit2 />
+                <span>{k.split("/")[1]}</span>
+                {repo === k && <Check />}
+              </button>
+            ))}
+            <h3>Historique</h3>
+            <input
+              className="search"
+              value={filter}
+              onChange={(e) => Q(e.target.value)}
+              placeholder="Rechercher…"
+            />
+            <div className="grow overflow-auto">
+              {data?.history
+                .filter((x) =>
+                  x.prompt.toLowerCase().includes(filter.toLowerCase()),
+                )
+                .map((x) => (
+                  <button
+                    key={x.id}
+                    className={"item " + (id === x.id ? "sel" : "")}
+                    onClick={() => open(x.id)}
+                  >
+                    <MessageSquare />
+                    <span>{x.prompt}</span>
+                  </button>
+                ))}
+              {!data?.history.length && (
+                <p className="empty">Aucune mission récente</p>
+              )}
+            </div>
+            {data?.remaining != null && (
+              <small>{data.remaining} missions restantes cette heure</small>
+            )}
+            <button className="item" onClick={() => show("Intégrations")}>
+              <Plug />
+              Intégrations
+            </button>
+            <button className="item" onClick={() => show("Fournisseurs IA")}>
+              <Settings2 />
+              Fournisseurs IA
+            </button>
+            {data?.push && (
+              <button className="item" onClick={push}>
+                <Bell />
+                {data.subscribed
+                  ? "Désactiver les alertes"
+                  : "Activer les alertes"}
+              </button>
+            )}
+            <button
+              className="profile"
+              onClick={() =>
+                sb
+                  ? sb.auth.signOut().then(() => location.assign("/"))
+                  : show("Contexte du projet")
+              }
+            >
+              <b>{auth?.user.email?.[0].toUpperCase() || "K"}</b>
+              <span>
+                {auth?.user.email || "Espace local"}
+                <small>{sb ? "Se déconnecter" : "Contexte du projet"}</small>
+              </span>
+              <ChevronRight />
+            </button>
+            <div className="grip leftgrip" onPointerDown={(e) => drag(e, 0)} />
+          </aside>
+        </>
+      )}
+      <section className="canvas">
+        <header>
+          <button
+            className={side ? "mobile" : ""}
+            aria-label="Menu"
+            onClick={() => S(!side)}
+          >
+            <Menu />
+          </button>
+          <Select
+            icon={FolderGit2}
+            label="Dépôt"
+            options={Object.keys(data?.projects || {})}
+            value={repo}
+            change={(k) => {
+              open();
+              select(k);
+            }}
+          />
+          {cfg && (
+            <Select
+              icon={GitBranch}
+              label="Branche"
+              options={cfg.branches}
+              value={branch}
+              change={(k) => {
+                open();
+                B(k);
+              }}
+            />
+          )}
+          <div className="grow" />
+          <div className="badge">
+            <i className={network && data ? "online" : ""} />
+            {!network
+              ? "Reconnexion…"
+              : demo
+                ? "Démo locale"
+                : data
+                  ? data.free
+                    ? "Gratuit"
+                    : "Connecté"
+                  : "Hors ligne"}
+          </div>
+          <button
+            aria-label="Changer le thème"
+            onClick={() => {
+              localStorage.theme = light ? "dark" : "light";
+              theme(!light);
+            }}
+          >
+            {light ? <Moon /> : <Sun />}
+          </button>
+          {job && (
+            <button
+              aria-label="Panneau d’exécution"
+              onClick={() => {
+                if (right) Z(true);
+                V(!right);
+              }}
+            >
+              <PanelRight />
+            </button>
+          )}
+        </header>
+        {err && (
+          <div role="alert">
+            {err}
+            <button onClick={() => E("")}>
+              <X />
+            </button>
+          </div>
+        )}
+        <div className="workspace">
+          {center && (
+            <article className={job ? "session" : ""}>
+              <div className="scroll">
+                {!id ? (
+                  <motion.section
+                    className="intro"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                  >
+                    <Hero />
+                    <h1>
+                      You ask. <em>It codes.</em>
+                    </h1>
+                    <p>
+                      {demo
+                        ? "Essayez une modification sur le dépôt local."
+                        : "Une question, un bug ou une idée pour votre projet ?"}
+                    </p>
+                  </motion.section>
+                ) : job ? (
+                  <div className="thread">
+                    {job.thread?.map((t, n) => (
+                      <Fragment key={n}>
+                        <div className="bubble">{t.prompt}</div>
+                        <div className="reply">
+                          {labels[t.answer] || t.answer}
+                        </div>
+                      </Fragment>
+                    ))}
+                    <h2 className="bubble">{job.prompt}</h2>
+                    <div className="reply">
+                      <div className="sender">
+                        <Mark /> Kodo <small>{job.provider || job.model}</small>
+                      </div>
+                      <p className={"result " + state}>
+                        {job.answer || labels[state] || state}
+                      </p>
+                      {job.steps.slice(-4).map((s) => (
+                        <button
+                          key={s.id}
+                          className="line"
+                          onClick={() => {
+                            T(0);
+                            V(true);
+                          }}
+                        >
+                          <i className={s.status} />
+                          {labels[s.label] || s.label}
+                          <small>
+                            {s.duration != null ? s.duration + " ms" : ""}
+                          </small>
+                        </button>
+                      ))}
+                      {["failed", "interrupted"].includes(state) && (
+                        <p>{job.events.at(-2)?.[1]}</p>
+                      )}
+                      {job.sha && (
+                        <code title={job.sha}>
+                          {job.head} · {job.sha.slice(0, 8)}
+                        </code>
+                      )}
+                      {job.tokens != null && (
+                        <small>
+                          {job.tokens} tokens · essai {job.attempt}
+                        </small>
+                      )}
+                      <div className="actions">
+                        {job.url && (
+                          <>
+                            <a href={job.url} target="_blank" rel="noreferrer">
+                              Voir la PR ↗
+                            </a>
+                            <button
+                              onClick={() =>
+                                api("/jobs/" + id + "/deployment", {})
+                                  .then((d) => D(d.status))
+                                  .catch(fail)
+                              }
+                            >
+                              Vérifier le déploiement
+                            </button>
+                            {deploy || job.deployment}
+                          </>
+                        )}
+                        {actions[state]
+                          ?.filter(([key]) => key !== "merge" || cfg?.merge)
+                          .map(([key, title]) => (
+                            <Button
+                              variant={
+                                ["approve", "resume", "retry"].includes(key)
+                                  ? "default"
+                                  : "outline"
+                              }
+                              disabled={pending}
+                              key={key}
+                              onClick={() => send(key)}
+                            >
+                              {title}
+                            </Button>
+                          ))}
+                        {state === "review" && cfg?.auto && (
+                          <Button onClick={() => send("approve_auto")}>
+                            Approuver avec fusion auto
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="quick">
+                      {tabs.map(([name, Icon], n) => (
+                        <button
+                          key={name}
+                          onClick={() => {
+                            T(n);
+                            V(true);
+                          }}
+                        >
+                          <Icon />
+                          {name}
+                        </button>
+                      ))}
+                    </div>
+                    <div ref={bottom} />
+                  </div>
+                ) : (
+                  <p className="empty">Ouverture de la mission…</p>
+                )}
+              </div>
+              <div className="dock">
+                <div className="composer">
+                  {file && (
+                    <button onClick={() => show("Document joint")}>
+                      <Paperclip />
+                      {file.name}
+                    </button>
+                  )}
+                  <textarea
+                    ref={box}
+                    aria-label="Mission"
+                    maxLength={5000}
+                    rows={2}
+                    placeholder={
+                      ask
+                        ? "Posez une question sur le projet…"
+                        : demo
+                          ? "Remplace Bonjour par Bienvenue…"
+                          : "Décrivez votre prochaine modification…"
+                    }
+                    value={prompt}
+                    onChange={(e) => P(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === "Enter" &&
+                        !e.shiftKey &&
+                        !e.nativeEvent.isComposing &&
+                        innerWidth >= 920 &&
+                        ready
+                      ) {
+                        e.preventDefault();
+                        send();
+                      }
+                    }}
+                  />
+                  <div className="tools">
+                    <input
+                      type="file"
+                      ref={input}
+                      hidden
+                      accept=".txt,.md,.js,.ts,.json,.py,.css,.html,image/jpeg,image/png,image/webp"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) attach(f);
+                        e.target.value = "";
+                      }}
+                    />
+                    <button
+                      title="Joindre un fichier"
+                      aria-label="Joindre"
+                      onClick={() => input.current?.click()}
+                    >
+                      <Plus />
+                    </button>
+                    <button
+                      className="mode"
+                      aria-label="Changer de mode"
+                      onClick={() => A(!ask)}
+                    >
+                      {ask ? <MessageSquare /> : <Braces />}
+                      {ask ? "Question" : "Code"}
+                    </button>
+                    <Select
+                      icon={Box}
+                      label="Modèle"
+                      options={cfg?.models || []}
+                      value={model}
+                      change={M}
+                    />
+                    <div className="grow" />
+                    <button
+                      aria-label="Dicter"
+                      onClick={dictate}
+                      className={recording ? "recording" : ""}
+                    >
+                      {recording ? <AudioLines /> : <Mic />}
+                    </button>
+                    <button
+                      className="go"
+                      aria-label="Lancer la mission"
+                      disabled={!ready}
+                      onClick={() => send()}
+                    >
+                      <ArrowUp />
+                    </button>
+                  </div>
+                </div>
+                {tools.map((c) => (
+                  <label key={c.name} className="service">
+                    <input
+                      type="checkbox"
+                      checked={services.includes(c.name)}
+                      onChange={(e) =>
+                        enable(
+                          e.target.checked
+                            ? [...services, c.name]
+                            : services.filter((x) => x !== c.name),
+                        )
+                      }
+                    />
+                    {c.name}
+                  </label>
+                ))}
+                {!id && demo && (
+                  <div className="examples">
+                    {examples.map(([Icon, name, s]) => (
+                      <button
+                        key={name}
+                        onClick={() => {
+                          P(s);
+                          A(false);
+                          box.current?.focus();
+                        }}
+                      >
+                        <Icon />
+                        {name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {data && !model && <p>Aucun modèle autorisé pour ce projet.</p>}
+              </div>
+            </article>
+          )}
+          {right && job && (
+            <section className="inspector">
+              <div className="grip" onPointerDown={(e) => drag(e, 1)} />
+              <div className="paneltitle">
+                <Workflow /> Exécution <div className="grow" />
+                <button
+                  className="desktop"
+                  aria-label="Afficher ou masquer la conversation"
+                  onClick={() => Z(!center)}
+                >
+                  <PanelTop />
+                </button>
+                <button
+                  aria-label="Fermer le panneau"
+                  onClick={() => {
+                    V(false);
+                    Z(true);
+                  }}
+                >
+                  <X />
+                </button>
+              </div>
+              <nav>
+                {tabs.map(([name, Icon], n) => (
+                  <button
+                    className={tab === n ? "chosen" : ""}
+                    key={name}
+                    onClick={() => T(n)}
+                  >
+                    <Icon />
+                    {name}
+                  </button>
+                ))}
+              </nav>
+              {tab === 0 && <Graph steps={job.steps} light={light} />}
+              {tab === 1 && (
+                <div className="diff">
+                  {job.diff?.split("\n").map((l, n) => (
+                    <pre
+                      key={n}
+                      className={
+                        l.startsWith("+")
+                          ? "plus"
+                          : l.startsWith("-")
+                            ? "minus"
+                            : ""
+                      }
+                    >
+                      {l}
+                    </pre>
+                  )) || "Aucune modification."}
+                </div>
+              )}
+              {tab === 2 && (
+                <div className="explore">
+                  <input
+                    placeholder="Chercher…"
+                    value={query}
+                    onChange={(e) => U(e.target.value)}
+                  />
+                  {data?.semantic && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={semantic}
+                        onChange={(e) => sem(e.target.checked)}
+                      />{" "}
+                      Sémantique
+                    </label>
+                  )}
+                  <div className="tree">
+                    {files.map((path) => (
+                      <button
+                        key={path}
+                        onClick={() =>
+                          api(
+                            "/jobs/" +
+                              id +
+                              "/files?path=" +
+                              encodeURIComponent(path),
+                          )
+                            .then((d) => C(d.content))
+                            .catch(fail)
+                        }
+                      >
+                        {path}
+                      </button>
+                    ))}
+                  </div>
+                  {code && <Code value={code} light={light} />}
+                </div>
+              )}
+              {tab === 3 && <Console events={job.events} />}
+              {tab === 4 &&
+                (job.preview ? (
+                  <iframe
+                    title="Aperçu"
+                    sandbox=""
+                    srcDoc={
+                      "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; form-action 'none'\">" +
+                      job.preview
+                    }
+                  />
+                ) : (
+                  <p className="empty">Aucun index.html à afficher.</p>
+                ))}
+            </section>
+          )}
+        </div>
+        {!job && (
+          <footer>
+            <ShieldCheck />
+            {demo
+              ? "Git local · Aucun envoi vers GitHub"
+              : "Validation avant publication"}
+          </footer>
+        )}
+      </section>
+      <Dialog.Root
+        open={!!modal}
+        onOpenChange={(v) => {
+          if (!v) show("");
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="shade" />
+          <Dialog.Content className="modal">
+            <Dialog.Title>{modal}</Dialog.Title>
+            <Dialog.Description>{repo}</Dialog.Description>
+            {modal === "Document joint" && file && (
+              <>
+                <textarea
+                  aria-label="Texte joint"
+                  value={file.body}
+                  onChange={(e) => F({ ...file, body: e.target.value })}
+                />
+                <small>
+                  Vérifiez le texte extrait. Seuls les modèles locaux le
+                  reçoivent.
+                </small>
+                <Button onClick={() => show("")}>Conserver</Button>
+                <button
+                  onClick={() => {
+                    F(undefined);
+                    show("");
+                  }}
+                >
+                  Retirer
+                </button>
+              </>
+            )}
+            {modal === "Fournisseurs IA" && (
+              <>
+                {cfg?.models.map((m) => (
+                  <button className="item" key={m} onClick={() => M(m)}>
+                    <Cpu />
+                    {m}
+                    {model === m && <Check />}
+                  </button>
+                ))}
+                <p>
+                  {demo
+                    ? "Remplacements déterministes sans appel IA."
+                    : data?.free
+                      ? "Modèles gratuits uniquement."
+                      : "Modèles autorisés par le projet."}
+                </p>
+              </>
+            )}
+            {modal === "Contexte du projet" && (
+              <pre>{JSON.stringify(cfg?.context, null, 2)}</pre>
+            )}
+            {modal === "Intégrations" && (
+              <>
+                {!cfg?.connections.length && (
+                  <p>Aucun endpoint autorisé pour ce dépôt.</p>
+                )}
+                {cfg?.connections.map((c) => (
+                  <form
+                    key={c.name}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      connect(c, new FormData(e.currentTarget));
+                    }}
+                  >
+                    <strong>
+                      {c.name} · {c.type}
+                    </strong>
+                    {Object.keys(c.tools).length ? (
+                      <>
+                        <pre>{JSON.stringify(c.tools, null, 2)}</pre>
+                        <button
+                          onClick={() => connect(c, new FormData(), true)}
+                          type="button"
+                        >
+                          Déconnecter
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <input
+                          aria-label="Endpoint"
+                          name="url"
+                          type="url"
+                          defaultValue={c.url}
+                        />
+                        <input
+                          aria-label="Clé"
+                          name="token"
+                          autoComplete="off"
+                          placeholder="Clé ou secret OAuth"
+                          type="password"
+                        />
+                        <Button>Connecter</Button>
+                      </>
+                    )}
+                  </form>
+                ))}
+              </>
+            )}
+            <Dialog.Close aria-label="Fermer" className="close">
+              <X />
+            </Dialog.Close>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </main>
+  );
+}

@@ -10,3 +10,9 @@ node_modules/
 .next/
 test-results/
 playwright-report/
+
+web/out/
+web/next-env.d.ts
+*.tsbuildinfo
+.vercel/
+web/.native-*/

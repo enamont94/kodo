@@ -23,7 +23,7 @@ def implement(j, cfg, files, errors, guard):
         guard()
         answer = gateway.generate(j, cfg, files, errors, role)
         notes.append(gateway.clean(answer["advice"])[:800])
-        store.event(j["id"], role + " · " + notes[-1])
+        store.event(j["id"], role + " · " + "avis transmis")
     guard()
     return gateway.generate(j, cfg, files, errors, advice=notes)
 
@@ -33,7 +33,5 @@ def verify(j, cfg, files):
         return
     answer = gateway.generate(j, cfg, files, "", "QA Engineer")
     if answer.get("accepted") is not True:
-        raise ValueError(
-            "Critères non satisfaits · " + gateway.clean(answer["advice"])[:600]
-        )
-    store.event(j["id"], "QA Engineer · " + gateway.clean(answer["advice"])[:600])
+        raise ValueError("Critères non satisfaits selon le contrôle QA")
+    store.event(j["id"], "QA Engineer · " + "critères vérifiés")

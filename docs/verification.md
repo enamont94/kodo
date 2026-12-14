@@ -1,4 +1,13 @@
-# Vérifications du pilote · 14 décembre 2026
+# Vérifications · 14 décembre 2026
+
+## Version mobile et multiservice
+
+- Vercel CLI 69.1.0, vercel dev --local sur 127.0.0.1, FastAPI et Next.js sur deux ports attribués par la CLI. Aucun réglage manuel de la liaison. Réponses HTTP 200 pour /, /api/health, /api/studio, POST /api/jobs et SSE. Les routes /studio, /api/docs, /api/openapi.json et /api/unknown renvoient 404.
+- Deux tests Playwright réussis en 14,2 secondes avec ce routage. Chromium en 390 × 844 a soumis une modification, rechargé la page et vérifié le graphe et le diff de la branche locale. Commit éphémère bedc6a2079793e16f29db3479103ed177ace6bc0. Le test ordinateur couvre également Monaco, xterm, l’aperçu et le revert.
+- 33 tests Python réussis avec PostgreSQL et Redis de test, deux avertissements de dépréciation. Les nouveaux tests couvrent la pause après édition, la reprise, l’accès aux fichiers après retrait de l’espace local, les permissions et la découverte OpenAPI avec réponses contrôlées.
+- Export Next.js pour Capacitor vérifié avec une origine HTTPS fictive. Aucune signature mobile. Les captures viennent du navigateur de test et le mode démo ne contacte pas GitHub. Les alertes, le micro, les fournisseurs externes et la chaîne GitHub App vers Docker restent à qualifier.
+
+## Historique du premier pilote
 
 Les tests ont été exécutés sur Linux, Python 3.12 et Node 24. Le lancement local par demo.sh a répondu HTTP 200 sur / et /studio. Les captures [ordinateur](studio.png) et [mobile](mobile.png) viennent de Chromium.
 
@@ -34,4 +43,4 @@ Résultat du dernier passage serveur, 27 tests réussis, deux avertissements de 
 
 ## Ce qui reste à qualifier
 
-Les tests isolés ne prouvent pas le parcours distant de bout en bout. Sur un dépôt jetable protégé, vérifier l’authentification, les restrictions de la GitHub App, le modèle réel, les quatre contrôles dans Docker, le refus d’une fusion avec CI rouge et la PR de revert après fusion. Contrôler ensuite le déploiement correspondant au SHA. Le studio utilise React, Tailwind, Framer Motion et Radix directement. L’aperçu est limité à index.html sans scripts. Le journal est en lecture seule. La saisie crée une mission indépendante, sans conversation continue entre plusieurs commits. La gestion des clés et installations reste administrative.
+Les tests isolés ne prouvent pas le parcours distant de bout en bout. Sur un dépôt jetable protégé, vérifier l’authentification, les restrictions de la GitHub App, le modèle réel, les quatre contrôles dans Docker, le refus d’une fusion avec CI rouge et la PR de revert après fusion. Contrôler ensuite le déploiement correspondant au SHA. Le studio utilise React, Tailwind, Framer Motion et Radix directement. L’aperçu est limité à index.html sans scripts. Le journal est en lecture seule. La version mobile conserve désormais les six derniers échanges, chaque modification démarre de la branche sélectionnée. La gestion des clés et installations reste administrative.

@@ -1,0 +1,60 @@
+# Vercel Services · configuration proposée
+
+Le projet Vercel doit utiliser la racine du dépôt. [Vercel Services](https://vercel.com/docs/services) est en bêta. Les deux builds partagent la table de routage de [vercel.json](../vercel.json).
+
+| Service | Racine | Visibilité | Appels |
+|---|---|---|---|
+| web | web | Seule destination publique, toutes les URL | Route Handler Next.js vers app |
+| app | . | FastAPI interne, point d’entrée server.api:app | PostgreSQL, Redis, Supabase Auth et fournisseurs autorisés externes |
+
+Le navigateur demande des URL de même origine comme /api/studio. Le [Route Handler](../web/app/api/[...path]/route.ts) vérifie le chemin et la méthode avant d’appeler /studio sur app. Il relaie les jetons d’accès et le flux SSE sans les mettre en cache. Les appels sans préfixe et les routes de documentation FastAPI restent inaccessibles. Le webhook autorisé utilise /api/hooks/nom et exige une signature. La seule [liaison](https://vercel.com/docs/services/bindings), KODO_API_URL, est injectée par Vercel dans web à l’exécution. Ne jamais la définir à la main ni l’exposer à Next côté client. KODO_LOCAL_API sert exclusivement à la démo autonome hors Vercel.
+
+## Vérification locale
+
+Installer Git, Python 3.12, Node, les dépendances de requirements-demo.txt et celles de web avec npm ci. Depuis la racine, dans deux terminaux partageant le même KODO_HOME absolu, lancer les commandes suivantes. Utiliser uniquement des données de test.
+
+```sh
+export KODO_DEMO=1 KODO_HOME="$PWD/.kodo/vercel-demo"
+python -m server.worker
+```
+
+```sh
+export KODO_DEMO=1 KODO_HOME="$PWD/.kodo/vercel-demo"
+npx vercel dev --local --listen 127.0.0.1:3000
+```
+
+Le test HTTP GET /api/health doit renvoyer le service app. Tester aussi /api/studio, la création d’une mission et /api/jobs/ID/events. GET /studio et /api/docs doivent renvoyer 404. Exécuter les tests navigateur depuis web avec npm test après installation de Chromium via Playwright. Le paramètre devCommand permet à Next d’écouter sur le port local choisi par Vercel.
+
+## Hébergement
+
+- Sur Vercel, activer les variables Supabase publiques et les secrets serveur de la configuration. En ligne, les environnements preview et production refusent le mode démo. Sans identifiants, le contrôle de santé peut réussir alors que les missions restent inaccessibles. Isoler les bases, files et identités entre prévisualisation et production.
+- Utiliser un worker Linux distinct avec requirements-worker.txt, Git et Docker. Il partage DATABASE_URL, REDIS_URL, PROJECTS, MODELS et la politique des services avec app. Il conserve son espace de travail sur disque persistant. L’API lit dans PostgreSQL une projection des fichiers filtrés, limitée à 1 Mo par mission. Utiliser un volume persistant commun si plusieurs workers sont déployés. Ne pas monter la clé privée GitHub App sur le frontend.
+- Pour les services privés supplémentaires, définir des URL accessibles depuis l’environnement appelant. Un Ollama sur le poste du développeur n’est pas accessible à Vercel. Activer EMBED_MODEL sur l’API uniquement si elle peut joindre le serveur local de confiance. La lecture OCR des images nécessite Tesseract dans le runtime de l’API. Sans binaire elle échoue explicitement. Les alertes Web Push nécessitent VAPID. Seule la dernière souscription de chaque utilisateur est conservée.
+- Pour Capacitor, utiliser NEXT_PUBLIC_NATIVE_ORIGIN avec l’origine HTTPS de web lors de npm run native. Les fichiers client se trouvent dans web/out. Le proxy reste sur Vercel. Prévoir une politique CORS pour les origines natives avant distribution. Aucun binaire iOS ou Android signé n’est fourni.
+
+## Connexions
+
+Chaque entrée de PROJECTS peut définir context (règles, dépendances, environnements, décisions non sensibles) et connections. Les services proposés sont administrés côté serveur. Un utilisateur peut connecter ou révoquer un endpoint autorisé et sélectionner les lectures pour chaque demande. Les clés personnelles sont chiffrées avec Fernet. Fournir KODO_VAULT_KEY via un gestionnaire de secrets ou KODO_VAULT_FILE via un fichier protégé, identique sur l’API et le worker.
+
+Exemple de politique OpenAPI fictive à remplacer par le service choisi.
+
+```json
+{
+  "connections": {
+    "Build": {
+      "type": "openapi",
+      "url": "https://service.example.org/openapi.json",
+      "read": {
+        "status": {
+          "path": "/status",
+          "url": "https://service.example.org/status",
+          "fields": ["state"],
+          "keywords": ["build", "déploiement"]
+        }
+      }
+    }
+  }
+}
+```
+
+Les adaptateurs REST, OpenAPI et MCP utilisent uniquement les URL et paramètres autorisés. MCP requiert tools/list, des outils marqués readOnlyHint et une sortie structuredContent. OAuth prend en charge client_credentials uniquement. Pas de flux OAuth interactif par fournisseur. Aucune action automatique de paiement, DNS ou migration. Un webhook signé peut mettre à jour le graphe pour un SHA déjà associé à la mission. Configurer KODO_WEBHOOKS avec des entrées nommées contenant repo et file pour la clé HMAC. Envoyer un JSON job, sha, state avec les en-têtes X-Kodo-Time (secondes Unix) et X-Kodo-Signature (HMAC-SHA256 hexadécimal du timestamp, d’un point et du corps brut).
