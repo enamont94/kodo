@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 export KODO_DEMO=1 WEB_ORIGIN=http://localhost:3000
-export NEXT_PUBLIC_API_URL=http://localhost:8000 NEXT_PUBLIC_SUPABASE_URL=''
+export KODO_LOCAL_API=http://127.0.0.1:8000 NEXT_PUBLIC_SUPABASE_URL=''
 export KODO_HOME="${KODO_DEMO_HOME:-$PWD/.kodo/demo}"
 python -c 'from server.store import init; init()'
 python -m server.worker &

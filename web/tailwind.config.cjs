@@ -1,1 +1,1 @@
-module.exports = { content: ["./app/**/*.jsx"] };
+module.exports = { content: ["./app/**/*.{jsx,tsx}"] };

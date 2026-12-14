@@ -2,7 +2,23 @@ import html
 import re
 import time
 
-from . import checks, gateway, scm, store, team
+from . import checks, gateway, hub, scm, store, team
+
+
+class Pause(InterruptedError):
+    pass
+
+
+def snapshot(j, p):
+    # Shared read-only projection for a stateless API. Never copy .git or arbitrary files.
+    data = {}
+    remaining = 1000000
+    for name, body in checks.files(p, j["prompt"]).items():
+        size = len(body.encode())
+        if size <= remaining:
+            data[name] = body
+            remaining -= size
+    store.save_setting(j["owner"], "snapshot/" + j["id"], data)
 
 
 def task(j, cfg):
@@ -17,18 +33,34 @@ def task(j, cfg):
     deadline = time.monotonic() + min(900, cfg.get("seconds", 600))
 
     def guard():
-        if time.monotonic() >= deadline or store.get(i)["state"] != j["state"]:
+        state = store.get(i)["state"]
+        if state == "pausing":
+            raise Pause()
+        if state != j["state"]:
+            raise InterruptedError()
+        if time.monotonic() >= deadline:
             raise TimeoutError()
 
     if j["state"] == "merging":
         try:
-            scm.merge(j, cfg)
+            with store.action(i, "api", "Fusion GitHub") as out:
+                scm.merge(j, cfg)
+                out["proof"] = j["merged_sha"]
         except Exception as e:
             log("Fusion non confirmée · " + type(e).__name__)
             return "pr_open"
+        if cfg.get("deployments"):
+            try:
+                with store.action(i, "api", "GitHub Deployments") as out:
+                    out["proof"] = scm.deployment(j, cfg)
+                    j["deployment"] = out["proof"]
+            except Exception:
+                log("Déploiement non vérifié")
         return "merged"
     if j["state"] == "publishing":
-        status = scm.publish(j, cfg, p)
+        with store.action(i, "git", "DevOps · publication GitHub") as out:
+            status = scm.publish(j, cfg, p)
+            out["proof"] = j["sha"]
         if (
             status == "pr_open"
             and cfg.get("auto_merge") is True
@@ -39,9 +71,34 @@ def task(j, cfg):
             return "merge_requested"
         return status
     log("Explorer · " + j["repo"] + " / " + j["branch"])
-    scm.clone(j, cfg, p)
+    if not j.get("base"):
+        with store.action(
+            i, "repository", "Explorer · " + j["repo"], j["branch"]
+        ) as out:
+            scm.clone(j, cfg, p)
+            out["proof"] = j["base"]
+        snapshot(j, p)
+    guard()
+    if j.get("services") and not j.get("facts"):
+        j["facts"] = hub.context(j, cfg)
+    if j.get("ask"):
+        with store.action(i, "agent", "Lecture du dépôt") as out:
+            files = checks.files(p, j["prompt"])
+            if store.demo():
+                j["answer"] = (
+                    "Fichiers du dépôt local · "
+                    + ", ".join(files)
+                    + ". Le mode démo ne dispose pas de modèle IA."
+                )
+            else:
+                j["answer"] = gateway.clean(
+                    gateway.generate(j, cfg, files, "", "Assistant")["answer"]
+                )[:5000]
+            out["proof"] = str(len(files)) + " fichiers indexés"
+        guard()
+        return "answered"
     rollback = j.get("rollback")
-    if rollback:
+    if rollback and not j.get("patched"):
         prev = store.get(rollback)
         if prev["owner"] != j["owner"] or prev["repo"] != j["repo"]:
             raise ValueError("Origine refusée")
@@ -50,12 +107,20 @@ def task(j, cfg):
             scm.git(p, "reset", "--hard", "FETCH_HEAD")
             j["base"] = prev["sha"]
         scm.git(p, "revert", "--no-commit", prev.get("merged_sha", prev["sha"]))
-    errors = ""
-    for attempt in range(1, 2 if store.demo() or rollback else 4):
+    errors = j.get("diagnostic", "")
+    for attempt in range(j.get("attempt", 1), 2 if store.demo() or rollback else 4):
         guard()
         j["attempt"] = attempt
         try:
-            if not rollback:
+            if attempt > 1:
+                store.trace(
+                    i,
+                    "agent",
+                    "Correction " + str(attempt),
+                    "retrying",
+                    "retry-" + str(attempt),
+                )
+            if not rollback and not j.get("patched"):
                 if store.demo():
                     match = re.fullmatch(
                         r"(?i)remplace (.+?) par (.+?)(?: dans index.html)?",
@@ -74,18 +139,34 @@ def task(j, cfg):
                         ],
                     }
                 else:
-                    context = checks.files(p, j["prompt"])
+                    with store.action(i, "agent", "Indexation du code") as out:
+                        context = checks.files(p, j["prompt"])
+                        out["proof"] = str(len(context)) + " fichiers"
                     plan = team.implement(j, cfg, context, errors, guard)
-                log("Plan · " + gateway.clean(plan["plan"]))
+                log("Plan de modification reçu")
                 guard()
-                checks.patch(p, plan["edits"])
+                with store.action(i, "agent", "Developer · modification") as out:
+                    checks.patch(p, plan["edits"])
+                    out["proof"] = str(len(plan["edits"])) + " modifications"
+            j["patched"] = True
+            guard()
             log("Security Engineer · vérification du diff")
-            checks.review(p, j)
+            with store.action(i, "security", "Security Engineer · diff") as out:
+                checks.review(p, j)
+                out["proof"] = j["tree"]
+            snapshot(j, p)
+            for name in scm.git(p, "diff", "--cached", "--name-only", "-z").split("\0")[
+                :-1
+            ]:
+                store.trace(i, "file", name, "completed")
             if (p / "index.html").is_file() and not (p / "index.html").is_symlink():
                 body = (p / "index.html").read_text()[:40000]
                 if not gateway.SECRET.search(body):
                     j["preview"] = body
-            checks.checks(j, cfg, p, guard)
+            with store.action(
+                i, "test", "QA · structure HTML" if store.demo() else "QA · Docker"
+            ):
+                checks.checks(j, cfg, p, guard)
             guard()
             if not store.demo() and not rollback:
                 changed = scm.git(p, "diff", "--cached", "--name-only").splitlines()
@@ -93,12 +174,16 @@ def task(j, cfg):
                 guard()
             log("DevOps · contrôles terminés")
             if store.demo():
-                return scm.publish(j, cfg, p)
+                with store.action(i, "git", "DevOps · push local") as out:
+                    result = scm.publish(j, cfg, p)
+                    out["proof"] = j["sha"]
+                    return result
             return "review"
         except (ValueError, KeyError) as e:
             errors = str(e)[:1400]
             if gateway.SECRET.search(errors):
                 errors = "Résultat masqué"
+            j.update(patched=False, diagnostic=errors)
             log(errors)
             if rollback or store.demo() or attempt == 3:
                 raise
@@ -111,9 +196,12 @@ def run(i):
         return
     if not store.change(
         j,
-        {"queued": "running", "approved": "publishing", "merge_requested": "merging"}[
-            j["state"]
-        ],
+        {
+            "resuming": "running",
+            "queued": "running",
+            "approved": "publishing",
+            "merge_requested": "merging",
+        }[j["state"]],
     ):
         return
     try:
@@ -121,6 +209,10 @@ def run(i):
         if j["branch"] not in cfg["branches"]:
             raise ValueError("Branche interdite")
         status = task(j, cfg)
+    except Pause:
+        j["state"] = "pausing"
+        store.change(j, "paused")
+        return
     except Exception as e:
         store.event(
             i,
@@ -130,7 +222,9 @@ def run(i):
             else type(e).__name__,
         )
         status = "failed"
-    store.change(j, status)
+    if not store.change(j, status) and store.get(i)["state"] == "pausing":
+        j["state"] = "pausing"
+        store.change(j, status)
 
 
 if __name__ == "__main__":

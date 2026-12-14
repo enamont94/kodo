@@ -4,17 +4,18 @@ import time
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import checks, gateway, scm, store
+from . import checks, gateway, hub, mobile, scm, store
 
 
 @asynccontextmanager
 async def lifespan(app):
-    store.init()
+    if store.demo() or os.getenv("DATABASE_URL"):
+        store.init()
     yield
 
 
@@ -32,6 +33,17 @@ def auth(authorization: str = Header("")):
         return "demo"
     if not authorization.startswith("Bearer "):
         raise HTTPException(401, "Connexion requise")
+    if not all(
+        os.getenv(k)
+        for k in (
+            "SUPABASE_URL",
+            "SUPABASE_ANON_KEY",
+            "DATABASE_URL",
+            "REDIS_URL",
+            "PROJECTS",
+        )
+    ):
+        raise HTTPException(503, "Serveur à configurer · Supabase, Redis et projets")
     r = httpx.get(
         os.environ["SUPABASE_URL"] + "/auth/v1/user",
         headers={
@@ -57,6 +69,8 @@ def studio(user=Depends(auth)):
     projects = store.projects(user)
     return {
         "demo": store.demo(),
+        "push": os.getenv("VAPID_PUBLIC", "") if not store.demo() else "",
+        "subscribed": bool(store.setting(user, "push")),
         "semantic": bool(os.getenv("EMBED_MODEL") and not store.demo()),
         "remaining": None
         if store.demo()
@@ -71,6 +85,8 @@ def studio(user=Depends(auth)):
         "projects": {
             k: {
                 "branches": v["branches"],
+                "connections": hub.listing(user, k),
+                "context": v.get("context", {}),
                 "models": ["Git local"]
                 if store.demo()
                 else [n for n in gateway.registry() if gateway.allowed(v, n)],
@@ -89,6 +105,9 @@ class Mission(BaseModel):
     prompt: str = Field(min_length=3, max_length=5000)
     attachment: str = Field(default="", max_length=12000)
     model: str
+    parent: str = ""
+    ask: bool = False
+    services: list[str] = Field(default_factory=list, max_length=10)
 
 
 @app.post("/jobs")
@@ -102,7 +121,24 @@ def create(m: Mission, user=Depends(auth)):
         raise HTTPException(403, "Accès refusé")
     if gateway.SECRET.search(m.prompt + m.attachment):
         raise HTTPException(422, "Secret potentiel détecté")
-    return enqueue(m.model_dump(), user)
+    data = m.model_dump()
+    if any(n not in cfg.get("connections", {}) for n in m.services):
+        raise HTTPException(403, "Service interdit")
+    if m.parent:
+        prev = owned(m.parent, user)
+        if prev["repo"] != m.repo or prev["branch"] != m.branch:
+            raise HTTPException(409, "Projet différent")
+        data["thread"] = (
+            prev.get("thread", [])
+            + [
+                {
+                    "prompt": prev["prompt"],
+                    "answer": prev.get("answer", prev["state"]),
+                    "sha": prev.get("sha"),
+                }
+            ]
+        )[-6:]
+    return enqueue(data, user)
 
 
 def enqueue(data, user):
@@ -118,14 +154,19 @@ def enqueue(data, user):
 
 @app.get("/jobs/{i}")
 def info(j=Depends(owned)):
-    return dict(j, events=store.events(j["id"]))
+    logs, steps = store.timeline(j["id"])
+    return dict(
+        {k: v for k, v in j.items() if k not in ("owner", "attachment", "facts")},
+        events=logs,
+        steps=steps,
+    )
 
 
 @app.get("/jobs/{i}/events")
 def stream(j=Depends(owned)):
     def generate():
         last = None
-        for _ in range(900):
+        for _ in range(65):
             data = json.dumps(info(store.get(j["id"])))
             if data != last:
                 yield "data: " + data + "\n\n"
@@ -137,6 +178,8 @@ def stream(j=Depends(owned)):
                 "running",
                 "publishing",
                 "merging",
+                "pausing",
+                "resuming",
             ):
                 break
             time.sleep(0.6)
@@ -150,10 +193,11 @@ def stream(j=Depends(owned)):
 
 @app.get("/jobs/{i}/files")
 def explore(q: str = "", path: str = "", semantic: bool = False, j=Depends(owned)):
-    p = store.root() / j["id"] / "repo"
-    if not (p / ".git").exists():
-        return {}
-    data = checks.files(p, q)
+    data = store.setting(j["owner"], "snapshot/" + j["id"], {})
+    if not data and store.demo():
+        p = store.root() / j["id"] / "repo"
+        if (p / ".git").exists():
+            data = checks.files(p, q)
     if path:
         return {"content": data.get(path, "")}
     if semantic and q and os.getenv("EMBED_MODEL") and not store.demo():
@@ -165,8 +209,12 @@ def explore(q: str = "", path: str = "", semantic: bool = False, j=Depends(owned
 def act(action: str, j=Depends(owned)):
     s = j["state"]
     cfg = store.projects(j["owner"])[j["repo"]]
+    if action == "deployment" and s in ("pr_open", "merged") and os.getenv("VERCEL"):
+        return {"status": j.get("deployment", "Statut en attente du worker")}
     if action == "deployment" and s in ("pr_open", "merged"):
-        return {"status": scm.deployment(j, cfg)}
+        with store.action(j["id"], "api", "GitHub Deployments") as out:
+            out["proof"] = scm.deployment(j, cfg)
+        return {"status": out["proof"]}
     if action in ("retry", "rollback"):
         if (
             action == "rollback"
@@ -176,6 +224,8 @@ def act(action: str, j=Depends(owned)):
         ):
             raise HTTPException(409)
         data = {k: j[k] for k in ("repo", "branch", "prompt", "attachment", "model")}
+        if action == "retry":
+            data.update({k: j[k] for k in ("parent", "ask", "services") if k in j})
         if action == "rollback":
             data.update(rollback=j["id"], prompt="Annuler " + j["sha"][:8])
         elif j.get("rollback"):
@@ -190,6 +240,11 @@ def act(action: str, j=Depends(owned)):
         action = "approve"
     transition = {
         ("review", "approve"): "approved",
+        ("queued", "pause"): "paused",
+        ("running", "pause"): "pausing",
+        ("paused", "resume"): "resuming",
+        ("paused", "stop"): "stopped",
+        ("pausing", "stop"): "stopped",
         ("pr_open", "merge"): "merge_requested",
         ("queued", "stop"): "stopped",
         ("running", "stop"): "stopped",
@@ -211,3 +266,46 @@ def create_again(data, user):
     if "rollback" not in data:
         return create(m, user)
     return enqueue(data, user)
+
+
+@app.post("/push")
+def subscription(payload: dict, user=Depends(auth)):
+    return mobile.subscribe(user, payload)
+
+
+@app.post("/capture")
+def capture(
+    raw: bytes = Body(media_type="application/octet-stream"), user=Depends(auth)
+):
+    return mobile.screenshot(raw)
+
+
+class Connection(BaseModel):
+    repo: str
+    name: str
+    url: str
+    token: str = Field(default="", max_length=4096)
+    disconnect: bool = False
+
+
+@app.post("/connections")
+def connection(c: Connection, user=Depends(auth)):
+    return hub.connect(user, **c.model_dump())
+
+
+@app.post("/hooks/{name}")
+async def hook(
+    name: str,
+    request: Request,
+    x_kodo_time: str = Header(""),
+    x_kodo_signature: str = Header(""),
+):
+    body = await request.body()
+    if len(body) > 4096:
+        raise HTTPException(413)
+    return hub.webhook(name, x_kodo_time, x_kodo_signature, body)
+
+
+@app.get("/health")
+def health():
+    return {"service": "app", "ok": True}

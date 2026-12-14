@@ -183,7 +183,17 @@ def checks(j, cfg, p, guard):
                 raise ValueError("Contrôle absent")
             store.event(j["id"], "QA · " + stage)
             proc = subprocess.Popen(
-                docker_args(name, d, cfg["image"], cmd),
+                docker_args(
+                    name,
+                    d,
+                    cfg["image"],
+                    (
+                        "pip install --no-index --require-hashes --find-links=/wheels -r requirements.txt --target /tmp/deps && export PYTHONPATH=/tmp/deps && "
+                        if cfg.get("offline_wheels")
+                        else ""
+                    )
+                    + cmd,
+                ),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
             )

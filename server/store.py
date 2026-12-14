@@ -14,7 +14,10 @@ def root():
 
 
 def demo():
-    return os.getenv("KODO_DEMO") == "1"
+    return os.getenv("KODO_DEMO") == "1" and os.getenv("VERCEL_ENV") not in {
+        "preview",
+        "production",
+    }
 
 
 def projects(user):
@@ -46,6 +49,10 @@ def init():
     with db() as sql:
         if not demo():
             sql("CREATE SCHEMA IF NOT EXISTS kodo")
+        query(
+            sql,
+            "CREATE TABLE IF NOT EXISTS @settings(owner TEXT,name TEXT,value TEXT,PRIMARY KEY(owner,name))",
+        )
         for table in ["jobs", "events"]:
             name = table if demo() else "kodo." + table
             if table == "jobs":
@@ -81,21 +88,26 @@ def wake(i):
 
 
 def event(i, msg):
+    if isinstance(msg, dict):
+        body = "@KODO:" + json.dumps(msg)
+    else:
+        from .gateway import SECRET
+
+        body = (
+            "[contenu masqué]"
+            if SECRET.search(msg)
+            else msg[:2000].replace("@KODO:", "")
+        )
     with db() as sql:
         query(
             sql,
             "INSERT INTO @events(job,stamp,msg) VALUES(?,?,?)",
-            (i, int(time.time()), msg[:2000]),
+            (i, int(time.time()), body),
         )
 
 
 def events(i):
-    with db() as sql:
-        return query(
-            sql,
-            "SELECT stamp,msg FROM @events WHERE job=? ORDER BY seq DESC LIMIT 200",
-            (i,),
-        ).fetchall()[::-1]
+    return timeline(i)[0]
 
 
 def create(owner, data):
@@ -107,6 +119,16 @@ def create(owner, data):
             (i, owner, "queued", int(time.time()), json.dumps(data)),
         )
     event(i, "Mission créée")
+    trace(
+        i,
+        "database",
+        "Mission enregistrée",
+        "completed",
+        source="SQLite" if demo() else "PostgreSQL",
+    )
+    trace(
+        i, "queue", "File locale" if demo() else "File de missions", "pending", "queue"
+    )
     wake(i)
     return i
 
@@ -150,12 +172,43 @@ def change(j, state):
     if ok:
         j["state"] = state
         event(j["id"], state)
+        if state == "running":
+            trace(j["id"], "queue", "Mission prise en charge", "completed", "queue")
+        if state == "review":
+            trace(j["id"], "approval", "Revue du diff", "waiting", "review")
+        if state == "approved":
+            trace(j["id"], "approval", "Diff approuvé", "completed", "review")
+        if state == "review" and not demo():
+            from .mobile import notify
+
+            notify(j, state)
+        if state in (
+            "stopped",
+            "failed",
+            "paused",
+            "answered",
+            "pr_open",
+            "pushed",
+            "merged",
+        ):
+            trace(
+                j["id"],
+                "status",
+                state,
+                {"failed": "failed", "stopped": "cancelled", "paused": "waiting"}.get(
+                    state, "completed"
+                ),
+            )
+            if not demo():
+                from .mobile import notify
+
+                notify(j, state)
         if state in READY:
             wake(j["id"])
     return bool(ok)
 
 
-READY = ("queued", "approved", "merge_requested")
+READY = ("queued", "approved", "merge_requested", "resuming")
 
 
 def next_job():
@@ -169,13 +222,93 @@ def next_job():
     with db() as sql:
         query(
             sql,
-            "UPDATE @jobs SET state='interrupted' WHERE state IN ('running','publishing','merging') AND updated<?",
+            "UPDATE @jobs SET state='interrupted' WHERE state IN ('running','publishing','merging','pausing') AND updated<?",
             (int(time.time()) - 1200,),
         )
         row = query(
             sql,
-            "SELECT id FROM @jobs WHERE state IN (?,?,?) ORDER BY updated LIMIT 1",
+            "SELECT id FROM @jobs WHERE state IN (?,?,?,?) ORDER BY updated LIMIT 1",
             READY,
         ).fetchone()
     if row:
         return row[0]
+
+
+# Explicit action records share the ordered append-only log with terminal messages.
+def trace(i, kind, label, status, ref=None, **details):
+    row = dict(
+        id=ref or uuid4().hex,
+        kind=kind,
+        label=label,
+        status=status,
+        at=int(time.time() * 1000),
+        **details,
+    )
+    event(i, row)
+    return row["id"]
+
+
+@contextlib.contextmanager
+def action(i, kind, label, source=""):
+    start = time.monotonic()
+    key = trace(i, kind, label, "running", source=source)
+    result = {}
+    try:
+        yield result
+    except BaseException as e:
+        trace(
+            i,
+            kind,
+            label,
+            "cancelled" if isinstance(e, InterruptedError) else "failed",
+            key,
+            error=type(e).__name__,
+            duration=round(1000 * (time.monotonic() - start)),
+        )
+        raise
+    else:
+        trace(
+            i,
+            kind,
+            label,
+            "completed",
+            key,
+            duration=round(1000 * (time.monotonic() - start)),
+            **result,
+        )
+
+
+def timeline(i):
+    with db() as sql:
+        rows = query(
+            sql, "SELECT stamp,msg FROM @events WHERE job=? ORDER BY seq", (i,)
+        ).fetchall()
+    logs = []
+    steps = {}
+    for stamp, msg in rows:
+        if not msg.startswith("@KODO:"):
+            logs.append((stamp, msg))
+            continue
+        row = json.loads(msg[6:])
+        key = row["id"]
+        if key not in steps:
+            steps[key] = {"depends": list(steps)[-1:], "start": row["at"]}
+        steps[key].update(row)
+    return logs[-200:], list(steps.values())
+
+
+def save_setting(user, key, value):
+    with db() as sql:
+        query(
+            sql,
+            "INSERT INTO @settings(owner,name,value) VALUES(?,?,?) ON CONFLICT(owner,name) DO UPDATE SET value=excluded.value",
+            (user, key, json.dumps(value)),
+        )
+
+
+def setting(user, key, default=None):
+    with db() as sql:
+        row = query(
+            sql, "SELECT value FROM @settings WHERE owner=? AND name=?", (user, key)
+        ).fetchone()
+    return json.loads(row[0]) if row else default
