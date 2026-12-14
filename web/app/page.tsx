@@ -6,7 +6,11 @@ import {
   Fragment,
   type PointerEvent,
 } from "react";
-import { createClient, type Session } from "@supabase/supabase-js";
+import {
+  createClient,
+  type Session,
+  type SupabaseClient,
+} from "@supabase/supabase-js";
 import { motion } from "framer-motion";
 import dynamic from "next/dynamic";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -47,23 +51,27 @@ import {
   Workflow,
 } from "lucide-react";
 import { Button } from "./button";
+import { Connect } from "./connect";
 import {
   labels,
   active,
   type Studio,
   type Job,
   type Connection,
+  type Status,
 } from "./types";
 const Graph = dynamic(() => import("./graph"), { ssr: false });
 const Code = dynamic(() => import("./code"), { ssr: false });
 const Console = dynamic(() => import("./terminal"), { ssr: false });
 const base = process.env.NEXT_PUBLIC_NATIVE_ORIGIN || "";
-const sb = process.env.NEXT_PUBLIC_SUPABASE_URL
-  ? createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    )
-  : null;
+const clients = new Map<string, SupabaseClient>();
+function supabase(url?: string, key?: string) {
+  url ||= process.env.NEXT_PUBLIC_SUPABASE_URL;
+  key ||= process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !key) return null;
+  if (!clients.has(url)) clients.set(url, createClient(url, key));
+  return clients.get(url)!;
+}
 const tabs = [
   ["Graphe", Network],
   ["Diff", GitCompare],
@@ -137,35 +145,6 @@ function Select({
     </label>
   );
 }
-function Login() {
-  const [err, set] = useState("");
-  return (
-    <form
-      className="login"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        const f = new FormData(e.currentTarget);
-        const { error } = await sb!.auth.signInWithPassword({
-          email: String(f.get("email")),
-          password: String(f.get("password")),
-        });
-        if (error) set(error.message);
-      }}
-    >
-      <Mark />
-      <h2>Connexion à Kodo</h2>
-      <input name="email" placeholder="E-mail" type="email" required />
-      <input
-        name="password"
-        placeholder="Mot de passe"
-        type="password"
-        required
-      />
-      <Button>Se connecter</Button>
-      {err}
-    </form>
-  );
-}
 function Hero() {
   return (
     <div className="hero">
@@ -224,7 +203,11 @@ export default function App() {
     [network, N] = useState(true),
     [recording, rec] = useState(false),
     [services, enable] = useState<string[]>([]),
-    [widths, resize] = useState([245, 430]);
+    [widths, resize] = useState([245, 430]),
+    [status, setStatus] = useState<Status>(),
+    [statusErr, setStatusErr] = useState(""),
+    [sb, setClient] = useState<SupabaseClient | null>(null),
+    [gate, setGate] = useState(true);
   const input = useRef<HTMLInputElement>(null),
     box = useRef<HTMLTextAreaElement>(null),
     speech = useRef<{ stop: () => void } | null>(null),
@@ -274,6 +257,32 @@ export default function App() {
           : e.message,
       );
   }
+  async function check() {
+    setStatusErr("");
+    try {
+      const r = await fetch(base + "/api/status", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!r.ok)
+        throw Error(
+          (await r.json().catch(() => ({}))).detail ||
+            "Serveur Kodo indisponible (" + r.status + ")",
+        );
+      const st: Status = await r.json();
+      setStatus(st);
+      setClient(st.demo ? null : supabase(st.auth?.url, st.auth?.anon_key));
+    } catch (e) {
+      setStatus(undefined);
+      setStatusErr(
+        e instanceof Error && e.name !== "TimeoutError"
+          ? e.message === "Failed to fetch"
+            ? "Serveur inaccessible. Vérifiez la connexion."
+            : e.message
+          : "Le serveur Kodo ne répond pas.",
+      );
+    }
+  }
   function refresh() {
     api("/studio")
       .then((d: Studio) => {
@@ -310,9 +319,8 @@ export default function App() {
     if (fromURL && /^[a-f0-9]{32}$/.test(fromURL)) I(fromURL);
     if ("serviceWorker" in navigator && location.protocol !== "capacitor:")
       navigator.serviceWorker.register("/sw.js").catch(fail);
-    const sub = sb?.auth.onAuthStateChange((_, s) => login(s));
+    check();
     return () => {
-      sub?.data.subscription.unsubscribe();
       window.removeEventListener("offline", offline);
       window.removeEventListener("online", online);
       visualViewport?.removeEventListener("resize", viewport);
@@ -323,10 +331,17 @@ export default function App() {
     document.documentElement.dataset.theme = light ? "light" : "dark";
   }, [light]);
   useEffect(() => {
-    if (!sb || auth) refresh();
-  }, [auth, reload]);
+    if (!sb) return login(null);
+    sb.auth.getSession().then(({ data }) => login(data.session));
+    const sub = sb.auth.onAuthStateChange((_, s) => login(s));
+    return () => sub.data.subscription.unsubscribe();
+  }, [sb]);
+  const locked = gate || !status?.ready || (!!sb && !auth);
   useEffect(() => {
-    if (!id || (sb && !auth)) return;
+    if (!locked) refresh();
+  }, [locked, auth, reload]);
+  useEffect(() => {
+    if (!id || locked) return;
     const ctrl = new AbortController();
     async function read() {
       let delay = 700;
@@ -381,7 +396,7 @@ export default function App() {
     }
     read();
     return () => ctrl.abort();
-  }, [id, reload, auth]);
+  }, [id, reload, auth, locked]);
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
   }, [job?.state, id]);
@@ -582,7 +597,20 @@ export default function App() {
       );
     node.onlostpointercapture = () => (node.onpointermove = null);
   }
-  if (sb && !auth) return <Login />;
+  if (locked)
+    return (
+      <Connect
+        status={status}
+        error={statusErr}
+        client={sb}
+        session={auth}
+        retry={check}
+        enter={() => {
+          setGate(false);
+          H((n) => n + 1);
+        }}
+      />
+    );
   const state = job?.state || "",
     ready = !!model && !pending && prompt.trim().length >= 3 && !active(state);
   const tools =
@@ -656,6 +684,16 @@ export default function App() {
             {data?.remaining != null && (
               <small>{data.remaining} missions restantes cette heure</small>
             )}
+            <button
+              className="item"
+              onClick={() => {
+                check();
+                setGate(true);
+              }}
+            >
+              <ShieldCheck />
+              Connexion
+            </button>
             <button className="item" onClick={() => show("Intégrations")}>
               <Plug />
               Intégrations
@@ -676,7 +714,7 @@ export default function App() {
               className="profile"
               onClick={() =>
                 sb
-                  ? sb.auth.signOut().then(() => location.assign("/"))
+                  ? sb.auth.signOut().then(() => setGate(true))
                   : show("Contexte du projet")
               }
             >

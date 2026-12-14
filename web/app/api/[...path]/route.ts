@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const routes: Record<string, RegExp> = {
-  GET: /^(studio|health|jobs\/[a-f0-9]{32}(\/(events|files))?)$/,
+  GET: /^(studio|health|status|jobs\/[a-f0-9]{32}(\/(events|files))?)$/,
   POST: /^(jobs|push|capture|connections|hooks\/[a-zA-Z0-9_-]+|jobs\/[a-f0-9]{32}\/(approve|approve_auto|merge|deployment|rollback|retry|stop|pause|resume))$/,
 };
 async function forward(

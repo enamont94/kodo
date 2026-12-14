@@ -159,3 +159,34 @@ def test_v_config():
     ]
     assert config["services"]["app"]["entrypoint"] == "server.api:app"
     assert "KODO_API_URL" not in Path(".env.example").read_text()
+
+
+def test_public_status_demo(client):
+    r = client.get("/status")
+    assert r.status_code == 200
+    s = r.json()
+    assert s["demo"] and s["ready"] and s["auth"] is None
+    assert {c["id"] for c in s["checks"]} >= {"account", "database", "worker"}
+
+
+def test_public_status_reports_missing_config_without_secrets(tmp_path, monkeypatch):
+    for k in ("KODO_DEMO", "SUPABASE_URL", "SUPABASE_ANON_KEY", "DATABASE_URL",
+              "REDIS_URL", "PROJECTS", "MODELS", "GITHUB_APP_ID"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("KODO_HOME", str(tmp_path))
+    with TestClient(api.app) as c:
+        s = c.get("/status").json()
+        assert not s["ready"] and s["auth"] is None
+        failed = {x["id"] for x in s["checks"] if not x["ok"] and x["required"]}
+        assert failed == {"account", "database", "queue", "projects", "models"}
+        monkeypatch.setenv("SUPABASE_URL", "https://x.supabase.co")
+        monkeypatch.setenv("SUPABASE_ANON_KEY", "anon")
+        s = c.get("/status").json()
+        assert s["auth"] == {"url": "https://x.supabase.co", "anon_key": "anon"}
+        assert c.get("/studio").status_code == 401
+
+
+def test_worker_heartbeat(client):
+    store.beat()
+    s = client.get("/status").json()
+    assert next(x for x in s["checks"] if x["id"] == "worker")["ok"]

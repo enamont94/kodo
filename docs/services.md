@@ -58,3 +58,7 @@ Exemple de politique OpenAPI fictive à remplacer par le service choisi.
 ```
 
 Les adaptateurs REST, OpenAPI et MCP utilisent uniquement les URL et paramètres autorisés. MCP requiert tools/list, des outils marqués readOnlyHint et une sortie structuredContent. OAuth prend en charge client_credentials uniquement. Pas de flux OAuth interactif par fournisseur. Aucune action automatique de paiement, DNS ou migration. Un webhook signé peut mettre à jour le graphe pour un SHA déjà associé à la mission. Configurer KODO_WEBHOOKS avec des entrées nommées contenant repo et file pour la clé HMAC. Envoyer un JSON job, sha, state avec les en-têtes X-Kodo-Time (secondes Unix) et X-Kodo-Signature (HMAC-SHA256 hexadécimal du timestamp, d’un point et du corps brut).
+
+## Écran Connexion
+
+Kodo s’ouvre toujours sur l’écran **Connexion** ([connect.tsx](../web/app/connect.tsx)). Il lit `GET /api/status`, public et sans secret, qui indique pour chaque service s’il est prêt : Supabase Auth, PostgreSQL, Redis, PROJECTS, MODELS, GitHub App et le worker (battement Redis toutes les 15 s). Le studio n’est accessible que lorsque tous les services requis sont prêts et, hors démo, après connexion ou création de compte Supabase. L’URL Supabase et la clé anon, publiques par conception, sont transmises par ce statut : il suffit de définir `SUPABASE_URL` et `SUPABASE_ANON_KEY` côté serveur, sans variable `NEXT_PUBLIC_*` ni rebuild du frontend. L’entrée **Connexion** du panneau latéral rouvre cet écran.

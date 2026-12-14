@@ -229,7 +229,11 @@ def run(i):
 
 if __name__ == "__main__":
     store.init()
+    beat = 0
     while True:
+        if time.time() - beat > 15:
+            store.beat()
+            beat = time.time()
         job = store.next_job()
         if job:
             run(job)

@@ -14,7 +14,13 @@ test("routing, local commit, diff, preview, code and revert", async ({
     "/api/unknown",
   ])
     expect((await request.get(url)).status()).toBe(404);
+  const status = await (await request.get("/api/status")).json();
+  expect(status.ready).toBe(true);
   await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Connexion" })).toBeVisible();
+  await expect(page.locator('[data-check="database"].ok')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("connect.png") });
+  await page.getByText("Entrer dans le studio").click();
   await expect(page.getByText("Démo locale")).toBeVisible();
   await page.waitForTimeout(600);
   await page.screenshot({ path: testInfo.outputPath("studio.png") });
@@ -51,6 +57,7 @@ test("mobile chat, reload, graph, theme and PWA", async ({
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
+  await page.getByText("Entrer dans le studio").click();
   await expect(page.getByText("Modifier le titre")).toBeVisible();
   await page.waitForTimeout(600);
   await page.screenshot({ path: testInfo.outputPath("mobile.png") });
@@ -69,6 +76,7 @@ test("mobile chat, reload, graph, theme and PWA", async ({
   await page.getByLabel("Lancer la mission").click();
   await page.waitForURL(/job=/);
   await page.reload();
+  await page.getByText("Entrer dans le studio").click();
   await expect(page.getByText("Annuler par revert")).toBeVisible();
   await page.getByText("Graphe", { exact: true }).click();
   await expect(page.locator(".react-flow__node").first()).toBeVisible();

@@ -94,3 +94,19 @@ export const active = (state: string) =>
     "resuming",
     "pausing",
   ].includes(state);
+export type Check = {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+  where: string;
+  required: boolean;
+};
+export type Status = {
+  service: string;
+  demo: boolean;
+  environment: string;
+  ready: boolean;
+  auth: { url: string; anon_key: string } | null;
+  checks: Check[];
+};

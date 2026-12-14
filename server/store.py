@@ -211,6 +211,27 @@ def change(j, state):
 READY = ("queued", "approved", "merge_requested", "resuming")
 
 
+def beat():
+    """Record that a worker is alive, for the public connection status."""
+    try:
+        if demo():
+            (root() / "worker.beat").write_text(str(int(time.time())))
+        else:
+            queue().set("kodo:worker", int(time.time()), ex=60)
+    except Exception:
+        pass
+
+
+def last_beat():
+    try:
+        if demo():
+            return int((root() / "worker.beat").read_text())
+        value = queue().get("kodo:worker")
+        return int(value) if value else 0
+    except Exception:
+        return 0
+
+
 def next_job():
     if not demo():
         try:

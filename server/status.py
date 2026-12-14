@@ -1,0 +1,122 @@
+"""Public, secret-free connection status shown on the Kodo start screen."""
+
+import json
+import os
+import time
+
+from . import gateway, store
+
+
+def _check(key, label, ok, detail, where="app", required=True):
+    return {
+        "id": key,
+        "label": label,
+        "ok": bool(ok),
+        "detail": detail,
+        "where": where,
+        "required": required,
+    }
+
+
+def _ping_database():
+    if not os.getenv("DATABASE_URL"):
+        return False, "DATABASE_URL manquante"
+    try:
+        with store.db() as sql:
+            sql("SELECT 1")
+        return True, "PostgreSQL joignable"
+    except Exception as e:
+        return False, "PostgreSQL injoignable · " + type(e).__name__
+
+
+def _ping_redis():
+    if not os.getenv("REDIS_URL"):
+        return False, "REDIS_URL manquante"
+    try:
+        store.queue().ping()
+        return True, "Redis joignable"
+    except Exception as e:
+        return False, "Redis injoignable · " + type(e).__name__
+
+
+def _projects():
+    raw = os.getenv("PROJECTS")
+    if not raw:
+        return False, "PROJECTS manquante"
+    try:
+        n = len(json.loads(raw))
+    except ValueError:
+        return False, "PROJECTS n’est pas un JSON valide"
+    return n > 0, f"{n} dépôt(s) autorisé(s)" if n else "Aucun dépôt autorisé"
+
+
+def _models():
+    try:
+        names = list(gateway.registry())
+    except ValueError:
+        return False, "MODELS n’est pas un JSON valide"
+    return bool(names), ", ".join(names) if names else "MODELS manquante"
+
+
+def report():
+    demo = store.demo()
+    url, anon = os.getenv("SUPABASE_URL", ""), os.getenv("SUPABASE_ANON_KEY", "")
+    beat = store.last_beat()
+    worker_ok = beat and time.time() - beat < 90
+    worker = _check(
+        "worker",
+        "Worker Docker",
+        worker_ok,
+        "Actif" if worker_ok else "Aucun signal · lancer python -m server.worker",
+        "worker",
+        required=False,
+    )
+    if demo:
+        checks = [
+            _check("account", "Compte", True, "Espace local sans compte"),
+            _check("database", "Base de données", True, "SQLite locale"),
+            _check("queue", "File de tâches", True, "File locale"),
+            _check("projects", "Dépôts", True, "local/bonjour · Git local"),
+            _check("models", "Fournisseurs IA", True, "Remplacements déterministes"),
+            _check(
+                "github", "GitHub", True, "Git local · aucun envoi", "worker", False
+            ),
+            worker,
+        ]
+    else:
+        db_ok, db_detail = _ping_database()
+        q_ok, q_detail = _ping_redis()
+        p_ok, p_detail = _projects()
+        m_ok, m_detail = _models()
+        gh = bool(os.getenv("GITHUB_APP_ID"))
+        checks = [
+            _check(
+                "account",
+                "Compte · Supabase Auth",
+                url and anon,
+                "Prêt" if url and anon else "SUPABASE_URL et SUPABASE_ANON_KEY manquantes",
+            ),
+            _check("database", "Base de données", db_ok, db_detail),
+            _check("queue", "File de tâches", q_ok, q_detail),
+            _check("projects", "Dépôts", p_ok, p_detail),
+            _check("models", "Fournisseurs IA", m_ok, m_detail),
+            _check(
+                "github",
+                "GitHub App",
+                gh,
+                "GITHUB_APP_ID présent" if gh else "GITHUB_APP_ID manquante",
+                "worker",
+                False,
+            ),
+            worker,
+        ]
+    return {
+        "service": "app",
+        "demo": demo,
+        "environment": os.getenv("VERCEL_ENV", "local"),
+        "ready": all(c["ok"] for c in checks if c["required"]),
+        # The anon key is public by design (RLS protects data); it lets the
+        # browser sign in without rebuilding the frontend.
+        "auth": {"url": url, "anon_key": anon} if url and anon and not demo else None,
+        "checks": checks,
+    }

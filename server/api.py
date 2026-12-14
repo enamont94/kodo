@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import checks, gateway, hub, mobile, scm, store
+from . import checks, gateway, hub, mobile, scm, status, store
 
 
 @asynccontextmanager
@@ -304,6 +304,11 @@ async def hook(
     if len(body) > 4096:
         raise HTTPException(413)
     return hub.webhook(name, x_kodo_time, x_kodo_signature, body)
+
+
+@app.get("/status")
+def connection_status():
+    return status.report()
 
 
 @app.get("/health")
