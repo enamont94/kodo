@@ -209,7 +209,8 @@ export default function App() {
     [status, setStatus] = useState<Status>(),
     [statusErr, setStatusErr] = useState(""),
     [sb, setClient] = useState<SupabaseClient | null>(null),
-    [gate, setGate] = useState(true);
+    [gate, setGate] = useState(true),
+    [find, setFind] = useState("");
   const input = useRef<HTMLInputElement>(null),
     box = useRef<HTMLTextAreaElement>(null),
     speech = useRef<{ stop: () => void } | null>(null),
@@ -643,20 +644,39 @@ export default function App() {
               <Plus />
             </Button>
             <h3>Projets</h3>
-            {Object.keys(data?.projects || {}).map((k) => (
-              <button
-                key={k}
-                className={"item " + (repo === k ? "sel" : "")}
-                onClick={() => {
-                  open();
-                  select(k);
-                }}
-              >
-                <FolderGit2 />
-                <span>{k.split("/")[1]}</span>
-                {repo === k && <Check />}
-              </button>
-            ))}
+            {Object.keys(data?.projects || {}).length > 8 && (
+              <input
+                className="search"
+                value={find}
+                onChange={(e) => setFind(e.target.value)}
+                placeholder="Filtrer les dépôts…"
+                aria-label="Filtrer les dépôts"
+              />
+            )}
+            <div className="projects">
+              {Object.keys(data?.projects || {})
+                .filter((k) => k.toLowerCase().includes(find.toLowerCase()))
+                .sort((a, b) =>
+                  a.split("/")[1].localeCompare(b.split("/")[1], "fr", {
+                    sensitivity: "base",
+                  }),
+                )
+                .map((k) => (
+                  <button
+                    key={k}
+                    className={"item " + (repo === k ? "sel" : "")}
+                    onClick={() => {
+                      open();
+                      select(k);
+                    }}
+                    title={k}
+                  >
+                    <FolderGit2 />
+                    <span>{k.split("/")[1]}</span>
+                    {repo === k && <Check />}
+                  </button>
+                ))}
+            </div>
             {data?.github_app && (
               <a
                 className="item"

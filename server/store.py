@@ -125,6 +125,27 @@ def wake(i):
                 event(i, why)
 
 
+def kick():
+    """Restart the GitHub Actions worker when missions wait and none is running.
+
+    Covers missions queued while dispatch was impossible (missing permission,
+    GitHub outage). At most one dispatch per minute across all API instances.
+    """
+    if demo() or os.getenv("KODO_RUNNER") != "github":
+        return False
+    if time.time() - last_beat() < 90:
+        return False
+    try:
+        if not queue().set("kodo:kick", 1, nx=True, ex=60):
+            return False
+        from . import scm
+
+        scm.dispatch()
+        return True
+    except Exception:
+        return False
+
+
 def event(i, msg):
     if isinstance(msg, dict):
         body = "@KODO:" + json.dumps(msg)

@@ -291,3 +291,27 @@ def test_status_lists_missing_app_permissions(tmp_path, monkeypatch):
         ("actions", "contents", "pull_requests"), "write"))
     w = next(c for c in status.report()["checks"] if c["id"] == "worker")
     assert w["ok"]
+
+
+def test_kick_redispatches_once_per_minute_when_no_worker(monkeypatch):
+    from server import scm
+
+    class Q:
+        keys = set()
+
+        def set(self, k, v, nx=False, ex=None):
+            if nx and k in self.keys:
+                return False
+            self.keys.add(k)
+            return True
+
+    q, calls = Q(), []
+    monkeypatch.delenv("KODO_DEMO", raising=False)
+    monkeypatch.setenv("KODO_RUNNER", "github")
+    monkeypatch.setattr(store, "queue", lambda: q)
+    monkeypatch.setattr(store, "last_beat", lambda: 0)
+    monkeypatch.setattr(scm, "dispatch", lambda: calls.append(1))
+    assert store.kick() and not store.kick() and calls == [1]
+    q.keys.clear()
+    monkeypatch.setattr(store, "last_beat", lambda: store.time.time())
+    assert not store.kick() and calls == [1]

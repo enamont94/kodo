@@ -64,6 +64,9 @@ def owned(i, user=Depends(auth)):
 @app.get("/studio")
 def studio(user=Depends(auth)):
     projects = store.projects(user)
+    history = [j for j in store.history(user) if j["repo"] in projects]
+    if any(j["state"] in store.READY for j in history):
+        store.kick()
     return {
         "demo": store.demo(),
         "push": os.getenv("VAPID_PUBLIC", "") if not store.demo() else "",
@@ -97,7 +100,7 @@ def studio(user=Depends(auth)):
             }
             for k, v in projects.items()
         },
-        "history": [j for j in store.history(user) if j["repo"] in projects],
+        "history": history,
     }
 
 
@@ -156,6 +159,8 @@ def enqueue(data, user):
 
 @app.get("/jobs/{i}")
 def info(j=Depends(owned)):
+    if j["state"] in store.READY:
+        store.kick()
     logs, steps = store.timeline(j["id"])
     return dict(
         {k: v for k, v in j.items() if k not in ("owner", "attachment", "facts")},

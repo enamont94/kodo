@@ -954,3 +954,14 @@ a.item {
   color: inherit;
   text-decoration: none;
 }
+.projects {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  max-height: 34vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.projects .item {
+  flex-shrink: 0;
+}
