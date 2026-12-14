@@ -128,6 +128,57 @@ def discover(inst, ttl=60):
     return repos
 
 
+_granted: dict = {}
+
+NEEDED = {"actions": "Actions", "contents": "Contents", "pull_requests": "Pull requests"}
+
+
+def granted(inst, ttl=60):
+    """Permissions the account actually accepted for this installation (cached)."""
+    hit = _granted.get(inst)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    perms = (
+        httpx.get(
+            f"https://api.github.com/app/installations/{int(inst)}",
+            headers={"Authorization": "Bearer " + _app_jwt()},
+            timeout=15,
+        )
+        .raise_for_status()
+        .json()
+        .get("permissions", {})
+    )
+    _granted[inst] = (time.time(), perms)
+    return perms
+
+
+def missing(inst, needed=("actions", "contents", "pull_requests")):
+    perms = granted(inst)
+    return [NEEDED[k] for k in needed if perms.get(k) != "write"]
+
+
+def explain(e):
+    """French, secret-free reason for a GitHub App failure."""
+    r = getattr(e, "response", None)
+    if r is None:
+        return "GitHub injoignable · " + type(e).__name__
+    try:
+        msg = str(r.json().get("message", ""))
+    except ValueError:
+        msg = ""
+    if r.status_code == 422 and "permission" in msg.lower():
+        return (
+            "La GitHub App n’a pas les permissions nécessaires (Actions, Contents, "
+            "Pull requests en Read and write). Ajoutez-les, acceptez-les sur "
+            "l’installation, puis réessayez."
+        )
+    if r.status_code == 401:
+        return "Clé privée de la GitHub App refusée (GITHUB_PRIVATE_KEY)."
+    if r.status_code == 404:
+        return "Workflow kodo-worker.yml ou dépôt introuvable pour la GitHub App."
+    return f"GitHub a refusé la demande (HTTP {r.status_code}) {msg[:120]}".strip()
+
+
 def dispatch():
     """Start the free GitHub Actions worker (workflow kodo-worker.yml)."""
     repo = os.environ["KODO_RUNNER_REPO"]

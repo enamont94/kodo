@@ -116,7 +116,13 @@ def wake(i):
 
                 scm.dispatch()
             except Exception as e:
-                event(i, "Worker GitHub Actions non déclenché · " + type(e).__name__)
+                why = scm.explain(e)
+                trace(i, "worker", "Démarrage du worker GitHub Actions", "failed",
+                      "worker", error=why)
+                j = get(i)
+                if j and j["state"] == "queued":
+                    change(j, "failed")
+                event(i, why)
 
 
 def event(i, msg):

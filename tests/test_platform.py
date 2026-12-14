@@ -257,3 +257,37 @@ def test_drain_runs_ready_jobs_then_exits(client, monkeypatch):
     monkeypatch.setattr(worker.time, "sleep", lambda s: None)
     worker.drain(idle=0.05)
     assert store.get(i)["state"] == "pushed"
+
+
+def test_explain_github_permission_error():
+    import httpx
+
+    from server import scm
+
+    req = httpx.Request("POST", "https://api.github.com/x")
+    resp = httpx.Response(
+        422, json={"message": "The permissions requested are not granted to this installation."},
+        request=req,
+    )
+    err = httpx.HTTPStatusError("x", request=req, response=resp)
+    assert "Actions" in scm.explain(err) and "réessayez" in scm.explain(err)
+
+
+def test_status_lists_missing_app_permissions(tmp_path, monkeypatch):
+    from server import scm
+
+    monkeypatch.delenv("KODO_DEMO", raising=False)
+    monkeypatch.setenv("KODO_HOME", str(tmp_path))
+    for k, v in {"KODO_RUNNER": "github", "KODO_RUNNER_REPO": "me/kodo",
+                 "KODO_RUNNER_INSTALLATION": "1", "GITHUB_APP_ID": "2"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(scm, "has_key", lambda: True)
+    monkeypatch.setattr(scm, "granted", lambda inst: {"contents": "write", "metadata": "read"})
+    from server import status
+
+    w = next(c for c in status.report()["checks"] if c["id"] == "worker")
+    assert not w["ok"] and "Actions" in w["detail"] and "Pull requests" in w["detail"]
+    monkeypatch.setattr(scm, "granted", lambda inst: dict.fromkeys(
+        ("actions", "contents", "pull_requests"), "write"))
+    w = next(c for c in status.report()["checks"] if c["id"] == "worker")
+    assert w["ok"]

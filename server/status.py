@@ -96,18 +96,36 @@ def report():
     if os.getenv("KODO_RUNNER") == "github" and not demo:
         from . import scm
 
-        ready = scm.has_key() and os.getenv("KODO_RUNNER_REPO") and os.getenv(
-            "KODO_RUNNER_INSTALLATION"
-        )
+        absent = [
+            k
+            for k in ("GITHUB_APP_ID", "KODO_RUNNER_REPO", "KODO_RUNNER_INSTALLATION")
+            if not os.getenv(k)
+        ] + ([] if scm.has_key() else ["GITHUB_PRIVATE_KEY"])
+        if absent:
+            ready, detail = False, ", ".join(absent) + " manquante(s)"
+        else:
+            try:
+                lacking = scm.missing(os.environ["KODO_RUNNER_INSTALLATION"])
+            except Exception as e:
+                lacking, detail = None, scm.explain(e)
+            if lacking is None:
+                ready = False
+            elif lacking:
+                ready = False
+                detail = (
+                    "Permissions GitHub App à accorder : "
+                    + ", ".join(lacking)
+                    + " (Read and write)"
+                )
+            else:
+                ready = True
+                detail = (
+                    "En cours d’exécution"
+                    if worker_ok
+                    else "Gratuit · démarre à chaque mission"
+                )
         worker = _check(
-            "worker",
-            "Worker GitHub Actions",
-            ready,
-            ("En cours d’exécution" if worker_ok else "Gratuit · démarre à chaque mission")
-            if ready
-            else "GITHUB_PRIVATE_KEY, KODO_RUNNER_REPO ou KODO_RUNNER_INSTALLATION manquante",
-            "worker",
-            required=False,
+            "worker", "Worker GitHub Actions", ready, detail, "worker", required=False
         )
     else:
         worker = _check(
