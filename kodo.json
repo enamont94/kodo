@@ -1,10 +1,14 @@
 {
   "projects": {
     "*": {
-      "users": ["aae671df-3207-4ee1-b2a2-82dfe0e489ca"],
+      "users": [
+        "aae671df-3207-4ee1-b2a2-82dfe0e489ca"
+      ],
       "installation": 192982177,
       "local": false,
-      "models": ["Qwen Coder"],
+      "models": [
+        "Qwen Coder"
+      ],
       "merge": false,
       "auto_merge": false,
       "deployments": false,
@@ -19,16 +23,55 @@
       }
     },
     "enamont94/kodo": {
-      "branches": ["main"],
+      "branches": [
+        "main"
+      ],
       "checks": {
         "lint": "python -m compileall -q server tests",
         "typecheck": "python -m py_compile server/api.py server/worker.py server/store.py",
         "test": "python -m tabnanny -q server tests",
         "build": "python -m compileall -q ."
-      }
+      },
+      "models": [
+        "GLM 5.3",
+        "Gemma 4 31B",
+        "Nemotron Lightning",
+        "Gemma 4 26B",
+        "Nemotron Ultra"
+      ]
     }
   },
   "models": {
+    "GLM 5.3": {
+      "id": "z-ai/glm-5.3:free",
+      "free": true,
+      "rpm": 10,
+      "context_bytes": 16000
+    },
+    "Gemma 4 31B": {
+      "id": "google/gemma-4-31b-it:free",
+      "free": true,
+      "rpm": 10,
+      "context_bytes": 16000
+    },
+    "Nemotron Lightning": {
+      "id": "nvidia/nemotron-3.5-lightning:free",
+      "free": true,
+      "rpm": 10,
+      "context_bytes": 16000
+    },
+    "Gemma 4 26B": {
+      "id": "google/gemma-4-26b-a4b-it:free",
+      "free": true,
+      "rpm": 10,
+      "context_bytes": 16000
+    },
+    "Nemotron Ultra": {
+      "id": "nvidia/nemotron-3-ultra-550b-a55b:free",
+      "free": true,
+      "rpm": 10,
+      "context_bytes": 16000
+    },
     "Qwen Coder": {
       "id": "qwen/qwen3-coder:free",
       "free": true,
