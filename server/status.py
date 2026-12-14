@@ -69,7 +69,13 @@ def _projects():
         try:
             n = len({**scm.discover(base["installation"]), **raw})
         except Exception as e:
-            return bool(raw), "Détection GitHub impossible · " + type(e).__name__
+            r = getattr(e, "response", None)
+            why = (
+                f"HTTP {r.status_code} · {str(r.json().get('message', ''))[:120]}"
+                if r is not None and "json" in r.headers.get("content-type", "")
+                else type(e).__name__
+            )
+            return bool(raw), "Détection GitHub impossible · " + why
         return n > 0, f"{n} dépôt(s) via la GitHub App"
     return bool(raw), f"{len(raw)} dépôt(s) autorisé(s)" if raw else "Aucun dépôt autorisé"
 
