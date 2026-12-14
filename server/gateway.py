@@ -20,7 +20,7 @@ def clean(s):
 
 
 def registry():
-    return json.loads(os.getenv("MODELS", "{}"))
+    return store.config("MODELS")
 
 
 def allowed(cfg, name):

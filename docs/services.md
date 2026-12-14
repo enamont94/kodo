@@ -68,3 +68,16 @@ Kodo s’ouvre toujours sur l’écran **Connexion** ([connect.tsx](../web/app/c
 Le worker a besoin d’un démon Docker pour isoler chaque contrôle : il tourne donc sur un petit serveur Ubuntu 24.04 (Hetzner, DigitalOcean, Scaleway…), pas sur Vercel. [infra/worker/install.sh](../infra/worker/install.sh) installe Docker, demande la clé `.pem` de la GitHub App et les trois secrets (`DATABASE_URL`, `REDIS_URL`, `LITELLM_KEY`), clone le dépôt privé avec un jeton temporaire de la GitHub App, puis démarre [compose.yaml](../infra/worker/compose.yaml) avec redémarrage automatique. Les secrets restent dans `/etc/kodo` (mode 600). Relancer le script met le worker à jour depuis `main`.
 
 Le conteneur du worker accède au socket Docker de l’hôte : réserver ce serveur à Kodo. Les conteneurs de contrôle restent sans réseau, en lecture seule et sans privilèges.
+
+## Worker gratuit sur GitHub Actions
+
+Avec `KODO_RUNNER=github`, l’API déclenche le workflow [kodo-worker.yml](../.github/workflows/kodo-worker.yml) à chaque mission mise en file, approuvée ou fusionnée. Le runner exécute toutes les missions prêtes (`python -m server.worker --drain`), puis s’arrête après 25 s d’inactivité. Les contrôles restent isolés dans Docker sur le runner. Coût : quota gratuit GitHub Actions (2 000 minutes par mois pour un dépôt privé sur le plan Free).
+
+À configurer :
+- GitHub App : permission **Actions** en lecture et écriture, en plus de Contents et Pull requests.
+- Vercel : `GITHUB_PRIVATE_KEY` (contenu du `.pem`, Sensitive), `KODO_RUNNER=github`, `KODO_RUNNER_REPO`, `KODO_RUNNER_INSTALLATION`, `GITHUB_APP_SLUG`.
+- Secrets Actions du dépôt : `DATABASE_URL`, `REDIS_URL`, `LITELLM_KEY`, `KODO_APP_PRIVATE_KEY`.
+
+## Plusieurs dépôts
+
+Dans `PROJECTS` (ou [kodo.json](../kodo.json) quand la variable est absente), l’entrée `"*"` est un modèle appliqué à **chaque dépôt où la GitHub App est installée**, sur sa branche par défaut. Les entrées nommées héritent de ce modèle et le précisent (branches, contrôles). Pour ajouter un dépôt, cocher le dépôt dans l’installation de la GitHub App (lien « Ajouter un dépôt GitHub » du studio) ; il apparaît en moins d’une minute. La détection exige la clé privée de l’App côté API.

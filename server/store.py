@@ -20,14 +20,39 @@ def demo():
     }
 
 
+def config(name):
+    """PROJECTS / MODELS from the environment, else from kodo.json at the repo root."""
+    raw = os.getenv(name)
+    if raw:
+        return json.loads(raw)
+    f = Path(__file__).resolve().parent.parent / "kodo.json"
+    if f.exists():
+        return json.loads(f.read_text()).get(name.lower(), {})
+    return {}
+
+
 def projects(user):
     if demo():
         return {"local/bonjour": {"branches": ["main"], "local": True}}
-    return {
-        k: v
-        for k, v in json.loads(os.environ["PROJECTS"]).items()
-        if user in v["users"]
-    }
+    raw = config("PROJECTS")
+    # "*" is a template applied to every repository the GitHub App is installed on,
+    # and inherited by explicit entries.
+    base = raw.pop("*", None)
+    found = {}
+    if base and "installation" in base:
+        from . import scm
+
+        if scm.has_key():
+            try:
+                found = {
+                    name: {**base, "branches": [branch]}
+                    for name, branch in scm.discover(base["installation"]).items()
+                }
+            except Exception:
+                found = {}
+    explicit = {k: {**(base or {}), **v} for k, v in raw.items()}
+    merged = {**found, **explicit}
+    return {k: v for k, v in merged.items() if user in v.get("users", [])}
 
 
 @contextlib.contextmanager
@@ -85,6 +110,13 @@ def wake(i):
             queue().rpush("kodo:jobs", i)
         except Exception:
             pass  # SQL is durable and polled on timeout
+        if os.getenv("KODO_RUNNER") == "github":
+            try:
+                from . import scm
+
+                scm.dispatch()
+            except Exception as e:
+                event(i, "Worker GitHub Actions non déclenché · " + type(e).__name__)
 
 
 def event(i, msg):

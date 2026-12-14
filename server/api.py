@@ -34,13 +34,11 @@ def auth(authorization: str = Header("")):
     if not authorization.startswith("Bearer "):
         raise HTTPException(401, "Connexion requise")
     url, key = status.supabase()
-    if not url or not key or not all(
-        os.getenv(k)
-        for k in (
-            "DATABASE_URL",
-            "REDIS_URL",
-            "PROJECTS",
-        )
+    if (
+        not url
+        or not key
+        or not store.config("PROJECTS")
+        or not all(os.getenv(k) for k in ("DATABASE_URL", "REDIS_URL"))
     ):
         raise HTTPException(503, "Serveur à configurer · Supabase, Redis et projets")
     r = httpx.get(
@@ -81,6 +79,11 @@ def studio(user=Depends(auth)):
             ),
         ),
         "free": os.getenv("FREE_ONLY") != "false",
+        "github_app": (
+            f"https://github.com/apps/{os.environ['GITHUB_APP_SLUG']}/installations/new"
+            if os.getenv("GITHUB_APP_SLUG") and not store.demo()
+            else ""
+        ),
         "projects": {
             k: {
                 "branches": v["branches"],

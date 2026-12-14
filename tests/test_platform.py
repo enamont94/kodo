@@ -176,6 +176,7 @@ def test_public_status_reports_missing_config_without_secrets(tmp_path, monkeypa
               "REDIS_URL", "PROJECTS", "MODELS", "GITHUB_APP_ID"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("KODO_HOME", str(tmp_path))
+    monkeypatch.setattr(store, "config", lambda name: {})
     with TestClient(api.app) as c:
         s = c.get("/status").json()
         assert not s["ready"] and s["auth"] is None
@@ -198,3 +199,61 @@ def test_worker_heartbeat(client):
     store.beat()
     s = client.get("/status").json()
     assert next(x for x in s["checks"] if x["id"] == "worker")["ok"]
+
+
+def test_template_discovers_github_app_repositories(monkeypatch):
+    from server import scm
+
+    monkeypatch.delenv("KODO_DEMO", raising=False)
+    monkeypatch.setenv(
+        "PROJECTS",
+        json.dumps({
+            "*": {"users": ["u1"], "installation": 7, "local": False, "models": ["M"]},
+            "me/pinned": {"branches": ["dev"]},
+        }),
+    )
+    monkeypatch.setattr(scm, "has_key", lambda: True)
+    monkeypatch.setattr(scm, "discover", lambda inst: {"me/a": "main", "me/pinned": "main"})
+    got = store.projects("u1")
+    assert set(got) == {"me/a", "me/pinned"}
+    assert got["me/a"]["branches"] == ["main"] and got["me/a"]["installation"] == 7
+    assert got["me/pinned"]["branches"] == ["dev"] and got["me/pinned"]["models"] == ["M"]
+    assert store.projects("someone-else") == {}
+    monkeypatch.setattr(scm, "discover", lambda inst: (_ for _ in ()).throw(OSError()))
+    assert set(store.projects("u1")) == {"me/pinned"}
+
+
+def test_private_key_from_env_with_escaped_newlines(monkeypatch):
+    import jwt
+    from cryptography.hazmat.primitives import serialization as ser
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from server import scm
+
+    k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = k.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption())
+    monkeypatch.setenv("GITHUB_APP_ID", "42")
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY", pem.decode().replace("\n", "\\n"))
+    monkeypatch.delenv("GITHUB_KEY_FILE", raising=False)
+    assert scm.has_key()
+    claims = jwt.decode(scm._app_jwt(), k.public_key(), algorithms=["RS256"])
+    assert claims["iss"] == "42"
+
+
+def test_wake_dispatches_github_actions(monkeypatch):
+    from server import scm
+
+    calls = []
+    monkeypatch.delenv("KODO_DEMO", raising=False)
+    monkeypatch.setenv("KODO_RUNNER", "github")
+    monkeypatch.setattr(store, "queue", lambda: (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(scm, "dispatch", lambda: calls.append(1))
+    store.wake("abc")
+    assert calls == [1]
+
+
+def test_drain_runs_ready_jobs_then_exits(client, monkeypatch):
+    i = client.post("/jobs", json=mission).json()["id"]
+    monkeypatch.setattr(worker.time, "sleep", lambda s: None)
+    worker.drain(idle=0.05)
+    assert store.get(i)["state"] == "pushed"

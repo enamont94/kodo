@@ -227,8 +227,26 @@ def run(i):
         store.change(j, status)
 
 
+def drain(idle=25):
+    """Run every ready mission, then exit after `idle` quiet seconds (GitHub Actions)."""
+    last = time.time()
+    while time.time() - last < idle:
+        store.beat()
+        job = store.next_job()
+        if job:
+            run(job)
+            last = time.time()
+        else:
+            time.sleep(1)
+
+
 if __name__ == "__main__":
+    import sys
+
     store.init()
+    if "--drain" in sys.argv:
+        drain()
+        sys.exit(0)
     beat = 0
     while True:
         if time.time() - beat > 15:

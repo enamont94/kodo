@@ -1,0 +1,39 @@
+{
+  "projects": {
+    "*": {
+      "users": ["aae671df-3207-4ee1-b2a2-82dfe0e489ca"],
+      "installation": 192982177,
+      "local": false,
+      "models": ["Qwen Coder"],
+      "merge": false,
+      "auto_merge": false,
+      "deployments": false,
+      "max_calls": 12,
+      "seconds": 600,
+      "image": "public.ecr.aws/docker/library/python:3.12-slim",
+      "checks": {
+        "lint": "python -m compileall -q .",
+        "typecheck": "python -m compileall -q .",
+        "test": "python -m compileall -q .",
+        "build": "python -m compileall -q ."
+      }
+    },
+    "enamont94/kodo": {
+      "branches": ["main"],
+      "checks": {
+        "lint": "python -m compileall -q server tests",
+        "typecheck": "python -m py_compile server/api.py server/worker.py server/store.py",
+        "test": "python -m tabnanny -q server tests",
+        "build": "python -m compileall -q ."
+      }
+    }
+  },
+  "models": {
+    "Qwen Coder": {
+      "id": "qwen/qwen3-coder:free",
+      "free": true,
+      "rpm": 10,
+      "context_bytes": 16000
+    }
+  }
+}

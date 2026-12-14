@@ -58,6 +58,7 @@ export type Studio = {
   push: string;
   subscribed: boolean;
   free: boolean;
+  github_app?: string;
 };
 export const labels: Record<string, string> = {
   queued: "En attente",

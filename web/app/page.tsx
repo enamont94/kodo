@@ -657,6 +657,17 @@ export default function App() {
                 {repo === k && <Check />}
               </button>
             ))}
+            {data?.github_app && (
+              <a
+                className="item"
+                href={data.github_app}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <Plus />
+                <span>Ajouter un dépôt GitHub</span>
+              </a>
+            )}
             <h3>Historique</h3>
             <input
               className="search"

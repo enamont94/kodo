@@ -46,38 +46,102 @@ def git(path, *args, token=None):
     ).stdout
 
 
-def installation(j, cfg, write=False):
-    if store.demo():
-        return
-    now = int(time.time())
+def has_key():
+    return bool(os.getenv("GITHUB_APP_ID")) and bool(
+        os.getenv("GITHUB_PRIVATE_KEY") or os.getenv("GITHUB_KEY_FILE")
+    )
+
+
+def _app_jwt():
     from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
+    # GITHUB_PRIVATE_KEY holds the PEM itself (Vercel, GitHub Actions);
+    # GITHUB_KEY_FILE points to it on a server.
+    pem = os.getenv("GITHUB_PRIVATE_KEY", "").replace("\\n", "\n").strip()
+    data = pem.encode() if pem else Path(os.environ["GITHUB_KEY_FILE"]).read_bytes()
     passfile = os.environ.get("GITHUB_KEY_PASSWORD_FILE")
     key = load_pem_private_key(
-        Path(os.environ["GITHUB_KEY_FILE"]).read_bytes(),
+        data,
         password=Path(passfile).read_bytes().rstrip(b"\r\n") if passfile else None,
     )
-    app = jwt.encode(
+    now = int(time.time())
+    return jwt.encode(
         {"iat": now - 60, "exp": now + 480, "iss": os.environ["GITHUB_APP_ID"]},
         key,
         algorithm="RS256",
     )
+
+
+def token(inst, perms, repos=None):
+    body = {"permissions": perms}
+    if repos:
+        body["repositories"] = repos
+    return (
+        httpx.post(
+            f"https://api.github.com/app/installations/{int(inst)}/access_tokens",
+            headers={"Authorization": "Bearer " + _app_jwt()},
+            json=body,
+            timeout=15,
+        )
+        .raise_for_status()
+        .json()["token"]
+    )
+
+
+def installation(j, cfg, write=False):
+    if store.demo():
+        return
     perms = {
         "contents": "write" if write else "read",
         "pull_requests": "write" if write else "read",
     }
     if cfg.get("deployments"):
         perms["deployments"] = "read"
-    return (
-        httpx.post(
-            f"https://api.github.com/app/installations/{int(cfg['installation'])}/access_tokens",
-            headers={"Authorization": "Bearer " + app},
-            json={"repositories": [j["repo"].split("/")[1]], "permissions": perms},
+    return token(cfg["installation"], perms, [j["repo"].split("/")[1]])
+
+
+_found: dict = {}
+
+
+def discover(inst, ttl=60):
+    """Repositories the GitHub App can reach in this installation (cached)."""
+    hit = _found.get(inst)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    t = token(inst, {"metadata": "read"})
+    repos, page = {}, 1
+    while True:
+        r = httpx.get(
+            "https://api.github.com/installation/repositories",
+            params={"per_page": 100, "page": page},
+            headers={"Authorization": "Bearer " + t},
             timeout=15,
-        )
-        .raise_for_status()
-        .json()["token"]
+        ).raise_for_status()
+        batch = r.json()["repositories"]
+        for x in batch:
+            if not x.get("archived"):
+                repos[x["full_name"]] = x["default_branch"]
+        if len(batch) < 100:
+            break
+        page += 1
+    _found[inst] = (time.time(), repos)
+    return repos
+
+
+def dispatch():
+    """Start the free GitHub Actions worker (workflow kodo-worker.yml)."""
+    repo = os.environ["KODO_RUNNER_REPO"]
+    t = token(
+        os.environ["KODO_RUNNER_INSTALLATION"],
+        {"actions": "write"},
+        [repo.split("/")[1]],
     )
+    httpx.post(
+        f"https://api.github.com/repos/{repo}/actions/workflows/kodo-worker.yml/dispatches",
+        headers={"Authorization": "Bearer " + t},
+        json={"ref": os.getenv("KODO_RUNNER_REF", "main")},
+        timeout=15,
+    ).raise_for_status()
 
 
 def api(j, cfg, method, path, **body):

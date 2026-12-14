@@ -1,6 +1,5 @@
 """Public, secret-free connection status shown on the Kodo start screen."""
 
-import json
 import os
 import time
 
@@ -55,14 +54,24 @@ def _ping_redis():
 
 
 def _projects():
-    raw = os.getenv("PROJECTS")
-    if not raw:
-        return False, "PROJECTS manquante"
     try:
-        n = len(json.loads(raw))
+        raw = store.config("PROJECTS")
     except ValueError:
         return False, "PROJECTS n’est pas un JSON valide"
-    return n > 0, f"{n} dépôt(s) autorisé(s)" if n else "Aucun dépôt autorisé"
+    if not raw:
+        return False, "PROJECTS manquante"
+    base = raw.pop("*", None)
+    if base and "installation" in base:
+        from . import scm
+
+        if not scm.has_key():
+            return bool(raw), f"{len(raw)} dépôt(s) · clé GitHub App absente pour la détection"
+        try:
+            n = len({**scm.discover(base["installation"]), **raw})
+        except Exception as e:
+            return bool(raw), "Détection GitHub impossible · " + type(e).__name__
+        return n > 0, f"{n} dépôt(s) via la GitHub App"
+    return bool(raw), f"{len(raw)} dépôt(s) autorisé(s)" if raw else "Aucun dépôt autorisé"
 
 
 def _models():
@@ -78,14 +87,31 @@ def report():
     url, anon = supabase()
     beat = store.last_beat()
     worker_ok = beat and time.time() - beat < 90
-    worker = _check(
-        "worker",
-        "Worker Docker",
-        worker_ok,
-        "Actif" if worker_ok else "Aucun signal · lancer python -m server.worker",
-        "worker",
-        required=False,
-    )
+    if os.getenv("KODO_RUNNER") == "github" and not demo:
+        from . import scm
+
+        ready = scm.has_key() and os.getenv("KODO_RUNNER_REPO") and os.getenv(
+            "KODO_RUNNER_INSTALLATION"
+        )
+        worker = _check(
+            "worker",
+            "Worker GitHub Actions",
+            ready,
+            ("En cours d’exécution" if worker_ok else "Gratuit · démarre à chaque mission")
+            if ready
+            else "GITHUB_PRIVATE_KEY, KODO_RUNNER_REPO ou KODO_RUNNER_INSTALLATION manquante",
+            "worker",
+            required=False,
+        )
+    else:
+        worker = _check(
+            "worker",
+            "Worker Docker",
+            worker_ok,
+            "Actif" if worker_ok else "Aucun signal · lancer python -m server.worker",
+            "worker",
+            required=False,
+        )
     if demo:
         checks = [
             _check("account", "Compte", True, "Espace local sans compte"),
@@ -103,7 +129,16 @@ def report():
         q_ok, q_detail = _ping_redis()
         p_ok, p_detail = _projects()
         m_ok, m_detail = _models()
+        from . import scm
+
         gh = bool(os.getenv("GITHUB_APP_ID"))
+        gh_detail = (
+            "App ID et clé présents"
+            if scm.has_key()
+            else "GITHUB_APP_ID présent · clé privée sur le worker"
+            if gh
+            else "GITHUB_APP_ID manquante"
+        )
         checks = [
             _check(
                 "account",
@@ -119,7 +154,7 @@ def report():
                 "github",
                 "GitHub App",
                 gh,
-                "GITHUB_APP_ID présent" if gh else "GITHUB_APP_ID manquante",
+                gh_detail,
                 "worker",
                 False,
             ),
