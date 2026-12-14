@@ -91,6 +91,7 @@ const examples = [
   ],
 ] as const;
 const actions: Record<string, string[][]> = {
+  analyzing: [["stop", "Arrêter"]],
   queued: [
     ["pause", "Pause"],
     ["stop", "Arrêter"],
@@ -868,7 +869,7 @@ export default function App() {
                     <h2 className="bubble">{job.prompt}</h2>
                     <div className="reply">
                       <div className="sender">
-                        <Mark /> Kodo <small>{job.provider || job.model}</small>
+                        <Mark /> Kodo <small>{job.provider || (job.direct ? "Analyse directe" : job.model)}</small>
                       </div>
                       <p className={"result " + state}>
                         {job.answer || labels[state] || state}
@@ -889,7 +890,7 @@ export default function App() {
                           </small>
                         </button>
                       ))}
-                      {(job.worker_error || ["failed", "interrupted"].includes(state)) && (
+                      {!job.answer && (job.worker_error || ["failed", "interrupted"].includes(state)) && (
                         <p role="alert">{job.worker_error || job.events.at(-2)?.[1]}</p>
                       )}
                       {job.inspection && <p className="result">{job.inspection}</p>}
@@ -900,7 +901,7 @@ export default function App() {
                       )}
                       {job.tokens != null && (
                         <small>
-                          {job.tokens} tokens · essai {job.attempt}
+                          {job.tokens} tokens{job.attempt ? " · essai " + job.attempt : ""}
                         </small>
                       )}
                       <div className="actions">

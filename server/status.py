@@ -8,6 +8,7 @@ from . import gateway, store
 
 def supabase():
     """Supabase URL and public key (anon or sb_publishable_), any accepted name."""
+
     def first(*names):
         return next((os.environ[n] for n in names if os.getenv(n)), "")
 
@@ -65,7 +66,9 @@ def _projects():
         from . import scm
 
         if not scm.has_key():
-            return bool(raw), f"{len(raw)} dépôt(s) · clé GitHub App absente pour la détection"
+            return bool(
+                raw
+            ), f"{len(raw)} dépôt(s) · clé GitHub App absente pour la détection"
         try:
             n = len({**scm.discover(base["installation"]), **raw})
         except Exception as e:
@@ -77,7 +80,9 @@ def _projects():
             )
             return bool(raw), "Détection GitHub impossible · " + why
         return n > 0, f"{n} dépôt(s) via la GitHub App"
-    return bool(raw), f"{len(raw)} dépôt(s) autorisé(s)" if raw else "Aucun dépôt autorisé"
+    return bool(
+        raw
+    ), f"{len(raw)} dépôt(s) autorisé(s)" if raw else "Aucun dépôt autorisé"
 
 
 def _models():
@@ -93,7 +98,20 @@ def report():
     url, anon = supabase()
     beat = store.last_beat()
     worker_ok = beat and time.time() - beat < 90
-    if os.getenv("KODO_RUNNER") == "github" and not demo:
+    if store.direct_mode() and not store.persistent():
+        from . import scm
+
+        worker = _check(
+            "worker",
+            "Analyse directe · sans GitHub Actions",
+            scm.has_key(),
+            "Lecture et brouillons · tests Docker et publication indisponibles"
+            if scm.has_key()
+            else "GitHub App à configurer",
+            "worker",
+            required=False,
+        )
+    elif os.getenv("KODO_RUNNER") == "github" and not demo:
         from . import scm
 
         absent = [

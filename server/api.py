@@ -4,7 +4,15 @@ import time
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import (
+    BackgroundTasks,
+    Body,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Request,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -114,7 +122,7 @@ class Mission(BaseModel):
 
 
 @app.post("/jobs")
-def create(m: Mission, user=Depends(auth)):
+def create(m: Mission, background: BackgroundTasks, user=Depends(auth)):
     cfg = store.projects(user).get(m.repo)
     if (
         not cfg
@@ -141,10 +149,10 @@ def create(m: Mission, user=Depends(auth)):
                 }
             ]
         )[-6:]
-    return enqueue(data, user)
+    return enqueue(data, user, background)
 
 
-def enqueue(data, user):
+def enqueue(data, user, background):
     if not store.demo():
         r = store.queue()
         key = f"kodo:quota:{user}:{int(time.time() / 3600)}"
@@ -152,12 +160,28 @@ def enqueue(data, user):
         r.expire(key, 3700)
         if count > 30:
             raise HTTPException(429, "Quota horaire atteint")
+    if store.direct_mode() and not store.persistent():
+        from . import direct
+
+        if data.get("rollback") or data.get("services"):
+            raise HTTPException(
+                409, "Cette opération nécessite un worker Docker actif."
+            )
+        data["direct"] = True
+        i = store.create(user, data, direct=True)
+        background.add_task(direct.run, i)
+        return {"id": i}
     return {"id": store.create(user, data)}
 
 
 @app.get("/jobs/{i}")
 def info(j=Depends(owned)):
     logs, steps = store.timeline(j["id"])
+    if j["state"] == "analyzing" and time.time() - j["_updated"] > 150:
+        j["answer"] = "Analyse interrompue. Réessayez."
+        store.change(j, "failed")
+        j = store.get(j["id"])
+        logs, steps = store.timeline(j["id"])
     if store.monitor(j, steps):
         j = store.get(j["id"])
         logs, steps = store.timeline(j["id"])
@@ -193,6 +217,7 @@ def stream(j=Depends(owned)):
             last = data
             if json.loads(data)["state"] not in (
                 *store.READY,
+                "analyzing",
                 "running",
                 "publishing",
                 "merging",
@@ -224,7 +249,7 @@ def explore(q: str = "", path: str = "", semantic: bool = False, j=Depends(owned
 
 
 @app.post("/jobs/{i}/{action}")
-def act(action: str, j=Depends(owned)):
+def act(action: str, background: BackgroundTasks, j=Depends(owned)):
     s = j["state"]
     cfg = store.projects(j["owner"])[j["repo"]]
     if action == "inspect":
@@ -270,7 +295,7 @@ def act(action: str, j=Depends(owned)):
             data.update(rollback=j["id"], prompt="Annuler " + j["sha"][:8])
         elif j.get("rollback"):
             data.update(rollback=j["rollback"])
-        return create_again(data, j["owner"])
+        return create_again(data, j["owner"], background)
     if (
         action == "approve_auto"
         and cfg.get("auto_merge") is True
@@ -286,11 +311,16 @@ def act(action: str, j=Depends(owned)):
         ("paused", "stop"): "stopped",
         ("pausing", "stop"): "stopped",
         ("pr_open", "merge"): "merge_requested",
+        ("analyzing", "stop"): "stopped",
         ("queued", "stop"): "stopped",
         ("running", "stop"): "stopped",
         ("review", "stop"): "stopped",
     }
     state = transition.get((s, action))
+    if state in store.READY and store.direct_mode() and not store.persistent():
+        raise HTTPException(
+            409, "Publication ou reprise indisponible sans worker Docker."
+        )
     if (
         not state
         or action == "merge"
@@ -301,11 +331,11 @@ def act(action: str, j=Depends(owned)):
     return {"id": j["id"]}
 
 
-def create_again(data, user):
+def create_again(data, user, background):
     m = Mission(**data)
     if "rollback" not in data:
-        return create(m, user)
-    return enqueue(data, user)
+        return create(m, background, user)
+    return enqueue(data, user, background)
 
 
 @app.post("/push")

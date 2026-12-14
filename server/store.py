@@ -110,7 +110,7 @@ def wake(i):
             queue().rpush("kodo:jobs", i)
         except Exception:
             pass  # SQL is durable and polled on timeout
-        if os.getenv("KODO_RUNNER") == "github":
+        if os.getenv("KODO_RUNNER") == "github" and not direct_mode():
             try:
                 if queue().get("kodo:persistent-worker"):
                     return
@@ -234,13 +234,36 @@ def events(i):
     return timeline(i)[0]
 
 
-def create(owner, data):
+def direct_mode():
+    """On Vercel, avoid Actions unless explicitly enabled by an operator."""
+    return (
+        not demo()
+        and bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV"))
+        and os.getenv("KODO_RUNNER") == "github"
+        and os.getenv("KODO_ALLOW_ACTIONS") != "1"
+    )
+
+
+def persistent():
+    try:
+        return bool(queue().get("kodo:persistent-worker"))
+    except Exception:
+        return False
+
+
+def create(owner, data, direct=False):
     i = uuid4().hex
     with db() as sql:
         query(
             sql,
             "INSERT INTO @jobs VALUES(?,?,?,?,?)",
-            (i, owner, "queued", int(time.time()), json.dumps(data)),
+            (
+                i,
+                owner,
+                "analyzing" if direct else "queued",
+                int(time.time()),
+                json.dumps(data),
+            ),
         )
     event(i, "Mission créée")
     trace(
@@ -253,7 +276,10 @@ def create(owner, data):
     trace(
         i, "queue", "File locale" if demo() else "File de missions", "pending", "queue"
     )
-    wake(i)
+    if direct:
+        trace(i, "queue", "Analyse directe sans Actions", "completed", "queue")
+    else:
+        wake(i)
     return i
 
 

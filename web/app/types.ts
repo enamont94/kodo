@@ -28,6 +28,7 @@ export type Job = Summary & {
   diff?: string;
   attempt?: number;
   tokens?: number;
+  direct?: boolean;
   provider?: string;
   workflow?: string;
   worker_error?: string;
@@ -65,6 +66,8 @@ export type Studio = {
   github_app?: string;
 };
 export const labels: Record<string, string> = {
+  analyzing: "Analyse directe en cours",
+  draft: "Brouillon sans tests",
   queued: "En attente",
   running: "En cours",
   review: "À approuver",
@@ -90,6 +93,7 @@ export const labels: Record<string, string> = {
 };
 export const active = (state: string) =>
   [
+    "analyzing",
     "queued",
     "running",
     "approved",
