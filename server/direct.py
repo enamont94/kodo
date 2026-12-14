@@ -1,5 +1,6 @@
 """Small, bounded tasks on the API. Never execute repository code here."""
 
+import difflib
 import hashlib
 import json
 import re
@@ -48,6 +49,102 @@ def describe(files):
     return sorted(signals), "\n".join(lines)
 
 
+def validated_diff(files, edits):
+    if not isinstance(edits, list) or len(edits) > 5:
+        raise ValueError("Format des modifications")
+    seen = set()
+    parts = []
+    for edit in edits:
+        path, old, new = (edit[k] for k in ("path", "old", "new"))
+        if path not in files or path in seen or not old or new == old:
+            raise ValueError("Cible invalide")
+        seen.add(path)
+        before = files[path]
+        if before.count(old) != 1 or "\x00" in new:
+            raise ValueError("Ancre ambiguë")
+        after = gateway.clean(before.replace(old, new, 1))
+        for line in difflib.unified_diff(
+            before.splitlines(True), after.splitlines(True), "a/" + path, "b/" + path
+        ):
+            parts.append(
+                line
+                if line.endswith("\n")
+                else line + "\n\\ No newline at end of file\n"
+            )
+    patch = "".join(parts)
+    if len(patch) > 80000:
+        raise ValueError("Diff trop long")
+    return gateway.clean(patch)
+
+
+def local_answer(j, files):
+    prompt = j["prompt"].lower()
+    duration = re.search(r"\b(\d{2,4})\s*ms\b", prompt)
+    if (
+        duration
+        and j.get("thread")
+        and "logo" not in prompt
+        and re.search(r"\b(durée|animation|passe|mets|plutôt)\b", prompt)
+    ):
+        prompt = j["thread"][-1]["prompt"].lower() + " " + prompt
+    if not re.search(r"\blogo\b", prompt) or not re.search(r"\banim", prompt):
+        return None
+    if re.search(
+        r"\b(retire|supprime|désactive|sans|pas|enlève|arrête|jamais|aucune|ne)\b",
+        prompt,
+    ):
+        return None
+    for path, body in files.items():
+        if not path.endswith(".css"):
+            continue
+        selector = re.search(
+            r"(?m)^ *(\.(?:logo|brand-logo|hero \.mark))\s*\{([^{}]*)\}", body
+        )
+        if not selector:
+            continue
+        animated = re.search(
+            re.escape(selector[1])
+            + r"(?:\s*,\s*[^{}]+)?\s*\{[^{}]*?\banimation\s*:\s*([\w-]+)\s+(\d+)ms\b",
+            body,
+        )
+        if animated:
+            if (
+                duration
+                and 100 <= int(duration[1]) <= 5000
+                and duration[1] != animated[2]
+            ):
+                old = animated[0]
+                new = old[: -len(animated[2]) - 2] + duration[1] + "ms"
+                if body.count(old) == 1:
+                    j["diff"] = validated_diff(
+                        files, [{"path": path, "old": old, "new": new}]
+                    )
+                    return f"Je propose de passer l’animation du logo de {animated[2]} à {duration[1]} ms dans {path}."
+            if not re.search(
+                r"\b(change|modifie|accélère|ralentis|ajoute|remplace)\b", prompt
+            ):
+                return f"Le logo est déjà animé dans {path} ({animated[1]}, {animated[2]} ms). Quelle durée souhaites-tu en millisecondes ?"
+            continue
+        if "animation" in selector[2] or "kodo-enter" in body:
+            continue
+        rule = """
+@media (prefers-reduced-motion: no-preference) {
+  SELECTOR { animation: kodo-enter 600ms ease-out both; }
+}
+@keyframes kodo-enter {
+  from { opacity: 0; transform: translateY(8px) scale(.9); }
+  to { opacity: 1; transform: none; }
+}
+""".replace("SELECTOR", selector[1])
+        if duration and 100 <= int(duration[1]) <= 5000:
+            rule = rule.replace("600ms", duration[1] + "ms")
+        j["diff"] = validated_diff(
+            files, [{"path": path, "old": body, "new": body.rstrip() + "\n" + rule}]
+        )
+        return f"Je propose une apparition progressive du logo dans {path}, avec un léger zoom. Le réglage de réduction des animations est respecté."
+    return None
+
+
 def assist(j, cfg, files, signals, ask):
     name = j["model"]
     m = gateway.registry().get(name, {})
@@ -64,16 +161,21 @@ def assist(j, cfg, files, signals, ask):
     # Never infer permission to disclose source from repository access.
     public = {}
     for path, body in files.items():
-        if hashlib.sha256(body.encode()).hexdigest() == cfg.get("public_files", {}).get(
+        if hashlib.sha256(body.encode()).hexdigest() != cfg.get("public_files", {}).get(
             path
         ):
-            if len(json.dumps({**public, path: body}).encode()) <= min(
-                16000, m.get("context_bytes", 16000)
-            ):
-                public[path] = body
+            continue
+        if len(json.dumps({**public, path: body}).encode()) <= min(
+            16000, m.get("context_bytes", 16000)
+        ):
+            public[path] = body
     payload = gateway.clean(
         json.dumps(
-            {"question": j["prompt"], "technologies": signals, "files": public},
+            {
+                "question": j["prompt"],
+                "technologies": signals,
+                "files": public,
+            },
             ensure_ascii=False,
         )
     )
@@ -85,7 +187,19 @@ def assist(j, cfg, files, signals, ask):
         + (
             "Explique le fonctionnement probable."
             if ask
-            else "Propose une démarche concrète, sans prétendre avoir modifié le code."
+            else (
+                'Renvoie uniquement un objet JSON {"answer":"résumé ou question",'
+                '"edits":[{"path":"chemin","old":"texte exact unique","new":"remplacement"}]}. '
+                "Utilise uniquement les fichiers fournis, une modification par fichier. "
+                "Si le contexte manque, demande une précision et renvoie edits vide."
+                if public
+                else (
+                    'Renvoie uniquement un JSON {"answer":"solution ou précision nécessaire",'
+                    '"old":"texte fourni par la demande","new":"remplacement"}. '
+                    "Sans chemin ni fichier, propose une substitution seulement si la demande "
+                    "cite explicitement le texte à modifier. Sinon old et new restent vides."
+                )
+            )
         )
     )
     with store.action(
@@ -95,10 +209,10 @@ def assist(j, cfg, files, signals, ask):
             httpx.post(
                 url.rstrip("/") + "/chat/completions",
                 headers={"Authorization": "Bearer " + key},
-                timeout=24,
+                timeout=18,
                 json={
                     "model": m["id"],
-                    "max_tokens": 700,
+                    "max_tokens": 700 if ask else 1800,
                     "provider": {
                         "data_collection": "deny",
                         "max_price": {"prompt": 0, "completion": 0, "request": 0},
@@ -116,13 +230,34 @@ def assist(j, cfg, files, signals, ask):
         if (
             not isinstance(message, str)
             or not message.strip()
-            or re.search(r"</?(think|reasoning)>", message, re.I)
+            or re.search(r"</?(think|reasoning)>", message, re.IGNORECASE)
         ):
             raise ValueError("Réponse indisponible")
-        answer = gateway.clean(message)[:3500]
+        answer = gateway.clean(message).strip()
+        if not ask and (public or answer.startswith(("{", "```json"))):
+            result = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", answer))
+            answer = result["answer"].strip()
+            if not answer:
+                raise ValueError("Résumé vide")
+            if public:
+                patch = validated_diff(public, result["edits"])
+            else:
+                old = result.get("old")
+                patch = ""
+                if old and old in j["prompt"] and len(old.strip()) >= 3:
+                    hits = [path for path, body in files.items() if old in body]
+                    if len(hits) == 1:
+                        patch = validated_diff(
+                            files, [{"path": hits[0], "old": old, "new": result["new"]}]
+                        )
+        else:
+            patch = ""
+        answer = answer[:3500]
         j["tokens"] = int((data.get("usage") or {}).get("total_tokens", 0))
         j["provider"] = name
         proof["proof"] = str(j["tokens"]) + " tokens"
+        if patch:
+            j["diff"] = patch
         return answer
 
 
@@ -154,24 +289,70 @@ def run(i):
             r"(?i)\s*(explique|décris|résume|comment|pourquoi|analyse|explain)\b",
             j["prompt"],
         )
-        response = None
-        try:
-            response = assist(j, cfg, files, signals, ask)
-        except Exception as e:
-            store.event(i, "Modèle gratuit indisponible · " + type(e).__name__)
-        intro = (
-            response
-            or "Analyse locale des fichiers · aucune réponse du modèle gratuit."
-        )
-        j["answer"] = intro + "\n\n" + summary
-        if not ask:
-            j["answer"] += (
-                "\n\nPour préparer un diff sans Docker, utilisez « Remplace ancien par nouveau dans chemin/fichier »."
-            )
+        response = None if ask else local_answer(j, files)
+        failure = "Aucun modèle gratuit compatible n’est configuré."
+        candidates = [j["model"]]
+        for name in (
+            cfg.get("models", [])
+            if not response
+            and gateway.allowed(cfg, j["model"])
+            and not gateway.registry()[j["model"]].get("local")
+            else []
+        ):
+            model = gateway.registry().get(name, {})
+            if (
+                name != j["model"]
+                and gateway.allowed(cfg, name)
+                and model.get("free") is True
+                and not model.get("local")
+                and model.get("id", "").endswith(":free")
+            ):
+                candidates.append(name)
+                break
+        for name in candidates:
+            if response or store.get(i)["state"] != "analyzing":
+                break
+            attempt = dict(j, model=name)
+            try:
+                response = assist(attempt, cfg, files, signals, ask)
+                if response:
+                    for key in ("diff", "provider", "tokens"):
+                        if key in attempt:
+                            j[key] = attempt[key]
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                failure = {
+                    429: "Quota du modèle gratuit atteint. Réessaie dans quelques minutes.",
+                    401: "Clé OpenRouter refusée. Vérifie LITELLM_KEY.",
+                    403: "Accès au modèle refusé par OpenRouter.",
+                    404: "Aucun fournisseur disponible pour ce modèle avec les règles de confidentialité actuelles.",
+                }.get(status, f"Le fournisseur a renvoyé une erreur HTTP {status}.")
+                store.event(i, failure)
+                if status in (401, 403):
+                    break
+            except httpx.RequestError:
+                failure = "Le modèle ne répond pas. Réessaie dans un instant."
+                store.event(i, failure)
+            except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+                failure = "La réponse du modèle n’a pas pu être validée. Essaie un autre modèle."
+                store.event(i, "Réponse indisponible · " + type(exc).__name__)
+        j.pop("inspection", None)
+        if response:
+            j["answer"] = response
+            if j.get("diff"):
+                j["answer"] += "\n\nBrouillon dans Diff. Aucun test ni envoi GitHub."
+            elif not ask:
+                j["answer"] += "\n\nAucun diff préparé."
+        elif ask:
+            j["answer"] = failure + "\n\nIndices relevés localement :\n" + summary
+        else:
+            j["answer"] = failure + " Aucun changement effectué."
         if j.get("attachment"):
             j["answer"] += "\nPièce jointe non traitée en mode direct."
-        store.change(j, "answered")
-    except Exception as e:
+        store.change(
+            j, "draft" if j.get("diff") else "answered" if response or ask else "failed"
+        )
+    except Exception as e:  # noqa: BLE001 - mark background jobs as failed
         store.event(i, "Analyse directe interrompue · " + type(e).__name__)
         j["answer"] = (
             "Analyse impossible. Vérifiez la branche et les droits de lecture du dépôt."
