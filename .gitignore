@@ -1,0 +1,12 @@
+.env*
+!.env.example
+.kodo/
+*.pem
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+.next/
+test-results/
+playwright-report/

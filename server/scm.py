@@ -1,0 +1,200 @@
+import base64
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+import httpx
+import jwt
+
+from . import store
+
+
+def git(path, *args, token=None):
+    env = {
+        "PATH": os.environ["PATH"],
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_TERMINAL_PROMPT": "0",
+        "LC_ALL": "C.UTF-8",
+    }
+    if token:
+        env.update(
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
+            GIT_CONFIG_VALUE_0="Authorization: Basic "
+            + base64.b64encode(("x-access-token:" + token).encode()).decode(),
+        )
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "user.name=Kodo",
+            "-c",
+            "user.email=kodo@users.noreply.github.com",
+            *args,
+        ],
+        cwd=path,
+        env=env,
+        check=True,
+        timeout=90,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+def installation(j, cfg, write=False):
+    if store.demo():
+        return
+    now = int(time.time())
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+    passfile = os.environ.get("GITHUB_KEY_PASSWORD_FILE")
+    key = load_pem_private_key(
+        Path(os.environ["GITHUB_KEY_FILE"]).read_bytes(),
+        password=Path(passfile).read_bytes().rstrip(b"\r\n") if passfile else None,
+    )
+    app = jwt.encode(
+        {"iat": now - 60, "exp": now + 480, "iss": os.environ["GITHUB_APP_ID"]},
+        key,
+        algorithm="RS256",
+    )
+    perms = {
+        "contents": "write" if write else "read",
+        "pull_requests": "write" if write else "read",
+    }
+    if cfg.get("deployments"):
+        perms["deployments"] = "read"
+    return (
+        httpx.post(
+            f"https://api.github.com/app/installations/{int(cfg['installation'])}/access_tokens",
+            headers={"Authorization": "Bearer " + app},
+            json={"repositories": [j["repo"].split("/")[1]], "permissions": perms},
+            timeout=15,
+        )
+        .raise_for_status()
+        .json()["token"]
+    )
+
+
+def api(j, cfg, method, path, **body):
+    token = installation(j, cfg, method != "GET")
+    return (
+        httpx.request(
+            method,
+            "https://api.github.com/repos/" + j["repo"] + path,
+            headers={"Authorization": "Bearer " + token},
+            json=body or None,
+            timeout=20,
+        )
+        .raise_for_status()
+        .json()
+    )
+
+
+def seed():
+    d = store.root() / "bonjour.git"
+    if not d.exists():
+        p = store.root() / "seed"
+        p.mkdir(exist_ok=True)
+        git(p, "init", "-b", "main")
+        (p / "index.html").write_text(
+            '<!doctype html>\n<html lang="fr">\n<title>Démo</title>\n<body style="font:24px system-ui;padding:40px;background:#fff7ed">\n<h1>Bonjour</h1>\n<p>Mon premier projet</p>\n</body>\n</html>\n'
+        )
+        git(p, "add", "index.html")
+        git(p, "commit", "-m", "Initial page")
+        git(p, "clone", "--bare", ".", str(d))
+    return str(d)
+
+
+def clone(j, cfg, p):
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", j["repo"]):
+        raise ValueError("Dépôt invalide")
+    src = seed() if store.demo() else "https://github.com/" + j["repo"] + ".git"
+    git(
+        p.parent,
+        "clone",
+        "--single-branch",
+        "--branch",
+        j["branch"],
+        "--",
+        src,
+        str(p),
+        token=installation(j, cfg),
+    )
+    j["base"] = git(p, "rev-parse", "HEAD").strip()
+    j["head"] = "kodo/" + j["id"]
+    git(p, "switch", "-c", j["head"])
+
+
+def publish(j, cfg, p):
+    if (
+        git(p, "write-tree").strip() != j["tree"]
+        or git(p, "rev-parse", "HEAD").strip() != j["base"]
+    ):
+        raise ValueError("Diff modifié")
+    git(p, "commit", "-m", "Kodo " + j["id"][:10])
+    j["sha"] = git(p, "rev-parse", "HEAD").strip()
+    git(
+        p,
+        "push",
+        "origin",
+        "HEAD:refs/heads/" + j["head"],
+        token=installation(j, cfg, True),
+    )
+    store.event(j["id"], "Push · " + j["sha"])
+    if store.demo():
+        return "pushed"
+    pr = api(
+        j,
+        cfg,
+        "POST",
+        "/pulls",
+        base=j["branch"],
+        head=j["head"],
+        title="Kodo · " + j["id"][:10],
+        body="Contrôles locaux validés. Revoir le diff et les contrôles GitHub.",
+    )
+    j.update(pr=pr["number"], url=pr["html_url"])
+    return "pr_open"
+
+
+def merge(j, cfg):
+    if store.demo() or not cfg.get("merge"):
+        raise ValueError("Fusion interdite")
+    from urllib.parse import quote
+
+    branch = api(j, cfg, "GET", "/branches/" + quote(j["branch"], safe=""))
+    if not branch.get("protected"):
+        raise ValueError("Branche non protégée")
+    path = f"/pulls/{j['pr']}"
+    pr = api(j, cfg, "GET", path)
+    if (
+        pr["head"]["sha"] != j["sha"]
+        or pr["base"]["ref"] != j["branch"]
+        or pr["base"]["sha"] != j["base"]
+        or pr["mergeable_state"] != "clean"
+        or pr["draft"]
+        or pr["state"] != "open"
+    ):
+        raise ValueError("Fusion bloquée par GitHub ou base modifiée")
+    result = api(j, cfg, "PUT", path + "/merge", sha=j["sha"], merge_method="squash")
+    if not result.get("merged"):
+        raise ValueError("Fusion refusée")
+    j["merged_sha"] = result["sha"]
+
+
+def deployment(j, cfg):
+    if not cfg.get("deployments"):
+        return "Suivi non configuré"
+    sha = j.get("merged_sha", j["sha"])
+    deployments = api(j, cfg, "GET", "/deployments?sha=" + sha)
+    if not deployments:
+        return "Aucun déploiement trouvé"
+    statuses = api(j, cfg, "GET", f"/deployments/{deployments[0]['id']}/statuses")
+    if not statuses:
+        return "En attente"
+    return deployments[0]["environment"] + " · " + statuses[0]["state"]

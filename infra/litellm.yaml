@@ -1,0 +1,11 @@
+# Exemple local sans route payante. Dans un conteneur, adapter l'adresse Ollama.
+model_list:
+  - model_name: local-coder
+    litellm_params:
+      model: ollama_chat/qwen2.5-coder:7b
+      api_base: os.environ/OLLAMA_BASE
+litellm_settings:
+  drop_params: true
+  num_retries: 0
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
