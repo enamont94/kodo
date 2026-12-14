@@ -112,17 +112,82 @@ def wake(i):
             pass  # SQL is durable and polled on timeout
         if os.getenv("KODO_RUNNER") == "github":
             try:
+                if queue().get("kodo:persistent-worker"):
+                    return
+            except Exception:
+                pass
+            try:
                 from . import scm
 
-                scm.dispatch()
+                run = scm.dispatch()
             except Exception as e:
-                why = scm.explain(e)
-                trace(i, "worker", "Démarrage du worker GitHub Actions", "failed",
-                      "worker", error=why)
                 j = get(i)
-                if j and j["state"] == "queued":
-                    change(j, "failed")
-                event(i, why)
+                if j and j["state"] in READY:
+                    worker_failure(j, scm.explain(e))
+                return
+            if run:
+                trace(
+                    i,
+                    "worker",
+                    "GitHub Actions · lancement demandé",
+                    "pending",
+                    "dispatch",
+                    run=run,
+                    proof=f"Run #{run}" if run else "",
+                )
+
+
+def worker_failure(j, reason):
+    previous = j["state"]
+    j["worker_error"] = reason
+    # Never retry a publication or merge as a new coding job.
+    target = {
+        "approved": "review",
+        "merge_requested": "pr_open",
+        "resuming": "paused",
+    }.get(previous, "failed")
+    if change(j, target):
+        trace(
+            j["id"], "worker", "Worker indisponible", "failed", "dispatch", error=reason
+        )
+        trace(j["id"], "queue", "Mission non démarrée", "failed", "queue", error=reason)
+        event(j["id"], reason)
+
+
+def monitor(j, steps):
+    """Observe a single dispatch. A late worker must still win the SQL claim."""
+    if demo() or os.getenv("KODO_RUNNER") != "github" or j["state"] not in READY:
+        return
+    from . import scm
+
+    dispatch = next((s for s in steps if s["id"] == "dispatch"), {})
+    age = time.time() - j["_updated"]
+    if age < 6:
+        return
+    run = dispatch.get("run") if dispatch.get("status") == "pending" else None
+    reason = None
+    if run and age < 300:
+        try:
+            if queue().set(f"kodo:watch:{run}", 1, nx=True, ex=10):
+                conclusion = scm.run_status(run)
+                if conclusion in {
+                    "failure",
+                    "timed_out",
+                    "action_required",
+                    "startup_failure",
+                }:
+                    reason = f"GitHub Actions #{run} · {conclusion}. Le worker n’a pas pris la mission. Consultez le journal GitHub puis réessayez."
+        except Exception:
+            pass  # The bounded deadline below still applies.
+    if age >= 300 or reason:
+        if time.time() - last_beat() < 90 and age < 1800:
+            return
+        worker_failure(
+            j,
+            reason
+            or "Aucun worker n’a pris la mission dans le délai prévu. Vérifiez GitHub Actions et les secrets du worker, puis réessayez.",
+        )
+        return True
 
 
 def kick():
@@ -194,9 +259,11 @@ def create(owner, data):
 
 def get(i):
     with db() as sql:
-        r = query(sql, "SELECT owner,state,data FROM @jobs WHERE id=?", (i,)).fetchone()
+        r = query(
+            sql, "SELECT owner,state,data,updated FROM @jobs WHERE id=?", (i,)
+        ).fetchone()
     if r:
-        return dict(json.loads(r[2]), id=i, owner=r[0], state=r[1])
+        return dict(json.loads(r[2]), id=i, owner=r[0], state=r[1], _updated=r[3])
 
 
 def history(owner):
@@ -221,7 +288,13 @@ def history(owner):
 
 
 def change(j, state):
-    data = {k: v for k, v in j.items() if k not in ["state", "owner", "id", "events"]}
+    if state in READY:
+        j.pop("worker_error", None)
+    data = {
+        k: v
+        for k, v in j.items()
+        if k not in ["state", "owner", "id", "events", "_updated"]
+    }
     with db() as sql:
         ok = query(
             sql,
@@ -231,7 +304,9 @@ def change(j, state):
     if ok:
         j["state"] = state
         event(j["id"], state)
-        if state == "running":
+        if state in ("running", "publishing", "merging"):
+            if not demo():
+                trace(j["id"], "worker", "Worker actif", "completed", "dispatch")
             trace(j["id"], "queue", "Mission prise en charge", "completed", "queue")
         if state == "review":
             trace(j["id"], "approval", "Revue du diff", "waiting", "review")
@@ -270,13 +345,15 @@ def change(j, state):
 READY = ("queued", "approved", "merge_requested", "resuming")
 
 
-def beat():
+def beat(persistent=False):
     """Record that a worker is alive, for the public connection status."""
     try:
         if demo():
             (root() / "worker.beat").write_text(str(int(time.time())))
         else:
             queue().set("kodo:worker", int(time.time()), ex=60)
+            if persistent:
+                queue().set("kodo:persistent-worker", 1, ex=45)
     except Exception:
         pass
 

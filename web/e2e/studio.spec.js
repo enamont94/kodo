@@ -22,6 +22,10 @@ test("routing, local commit, diff, preview, code and revert", async ({
   await page.screenshot({ path: testInfo.outputPath("connect.png") });
   await page.getByText("Entrer dans le studio").click();
   await expect(page.getByText("Démo locale")).toBeVisible();
+  await expect(page.locator(".hero .mark")).toHaveCSS("animation-name", "kodo-enter");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(page.locator(".hero .mark")).toHaveCSS("animation-name", "none");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.waitForTimeout(600);
   await page.screenshot({ path: testInfo.outputPath("studio.png") });
   await page.getByText("Modifier le titre").click();

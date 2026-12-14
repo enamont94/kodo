@@ -426,7 +426,7 @@ export default function App() {
       clearTimeout(timer);
       c.abort();
     };
-  }, [id, query, semantic, tab, job?.state]);
+  }, [id, query, semantic, tab, job?.state, job?.inspection]);
   function open(i = "") {
     E("");
     D("");
@@ -889,9 +889,10 @@ export default function App() {
                           </small>
                         </button>
                       ))}
-                      {["failed", "interrupted"].includes(state) && (
-                        <p>{job.events.at(-2)?.[1]}</p>
+                      {(job.worker_error || ["failed", "interrupted"].includes(state)) && (
+                        <p role="alert">{job.worker_error || job.events.at(-2)?.[1]}</p>
                       )}
+                      {job.inspection && <p className="result">{job.inspection}</p>}
                       {job.sha && (
                         <code title={job.sha}>
                           {job.head} · {job.sha.slice(0, 8)}
@@ -903,6 +904,21 @@ export default function App() {
                         </small>
                       )}
                       <div className="actions">
+                        {job.workflow && (
+                          <a href={job.workflow} target="_blank" rel="noreferrer">
+                            Voir GitHub Actions ↗
+                          </a>
+                        )}
+                        {job.worker_error && (
+                          <a href="https://github.com/settings/billing" target="_blank" rel="noreferrer">
+                            Quota GitHub ↗
+                          </a>
+                        )}
+                        {job.can_inspect && !job.inspection && (
+                          <Button disabled={pending} onClick={() => send("inspect")}>
+                            {pending ? "Analyse…" : "Analyser sans Actions"}
+                          </Button>
+                        )}
                         {job.url && (
                           <>
                             <a href={job.url} target="_blank" rel="noreferrer">

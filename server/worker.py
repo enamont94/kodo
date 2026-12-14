@@ -57,6 +57,18 @@ def task(j, cfg):
             except Exception:
                 log("Déploiement non vérifié")
         return "merged"
+    if j["state"] == "publishing" and not (p / ".git").exists():
+        # A fresh Actions runner must reconstruct exactly the approved tree.
+        with store.action(i, "git", "Restauration du diff approuvé"):
+            checkout = dict(j)
+            scm.clone(checkout, cfg, p)
+            if checkout["base"] != j["base"] or checkout["head"] != j["head"]:
+                raise ValueError(
+                    "Branche modifiée depuis la revue · nouvelle mission nécessaire"
+                )
+            patch = folder / "approved.diff"
+            patch.write_text(j["diff"])
+            scm.git(p, "apply", "--index", "--", str(patch))
     if j["state"] == "publishing":
         with store.action(i, "git", "DevOps · publication GitHub") as out:
             status = scm.publish(j, cfg, p)
@@ -250,7 +262,7 @@ if __name__ == "__main__":
     beat = 0
     while True:
         if time.time() - beat > 15:
-            store.beat()
+            store.beat(persistent=True)
             beat = time.time()
         job = store.next_job()
         if job:

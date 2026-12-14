@@ -65,8 +65,6 @@ def owned(i, user=Depends(auth)):
 def studio(user=Depends(auth)):
     projects = store.projects(user)
     history = [j for j in store.history(user) if j["repo"] in projects]
-    if any(j["state"] in store.READY for j in history):
-        store.kick()
     return {
         "demo": store.demo(),
         "push": os.getenv("VAPID_PUBLIC", "") if not store.demo() else "",
@@ -159,11 +157,24 @@ def enqueue(data, user):
 
 @app.get("/jobs/{i}")
 def info(j=Depends(owned)):
-    if j["state"] in store.READY:
-        store.kick()
     logs, steps = store.timeline(j["id"])
+    if store.monitor(j, steps):
+        j = store.get(j["id"])
+        logs, steps = store.timeline(j["id"])
+    runner = os.getenv("KODO_RUNNER_REPO")
+    if runner and not store.demo():
+        run = next((s.get("run") for s in steps if s["id"] == "dispatch"), None)
+        if run or j.get("worker_error"):
+            j["workflow"] = f"https://github.com/{runner}/actions/" + (
+                f"runs/{int(run)}" if run else "workflows/kodo-worker.yml"
+            )
+        j["can_inspect"] = j["state"] == "failed" and bool(j.get("worker_error"))
     return dict(
-        {k: v for k, v in j.items() if k not in ("owner", "attachment", "facts")},
+        {
+            k: v
+            for k, v in j.items()
+            if k not in ("owner", "attachment", "facts", "_updated")
+        },
         events=logs,
         steps=steps,
     )
@@ -216,6 +227,28 @@ def explore(q: str = "", path: str = "", semantic: bool = False, j=Depends(owned
 def act(action: str, j=Depends(owned)):
     s = j["state"]
     cfg = store.projects(j["owner"])[j["repo"]]
+    if action == "inspect":
+        from . import inspection
+
+        if (
+            store.demo()
+            or s != "failed"
+            or not j.get("worker_error")
+            or j.get("inspection")
+            or j["branch"] not in cfg["branches"]
+        ):
+            raise HTTPException(409, "Analyse indisponible")
+        if not store.queue().set("kodo:inspect:" + j["id"], 1, nx=True, ex=60):
+            raise HTTPException(
+                429, "Analyse déjà demandée. Réessayez dans une minute."
+            )
+        try:
+            inspection.inspect(j, cfg)
+        except httpx.HTTPError as e:
+            raise HTTPException(502, "Lecture GitHub impossible · " + type(e).__name__)
+        if not store.change(j, "failed"):
+            raise HTTPException(409, "Mission modifiée")
+        return {"id": j["id"]}
     if action == "deployment" and s in ("pr_open", "merged") and os.getenv("VERCEL"):
         return {"status": j.get("deployment", "Statut en attente du worker")}
     if action == "deployment" and s in ("pr_open", "merged"):

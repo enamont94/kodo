@@ -965,3 +965,15 @@ a.item {
 .projects .item {
   flex-shrink: 0;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .hero .mark,
+  .brand .mark {
+    animation: kodo-enter 650ms cubic-bezier(.22, 1, .36, 1) both;
+  }
+}
+@keyframes kodo-enter {
+  from { opacity: 0; transform: translateY(8px) rotate(-12deg) scale(.8); }
+  65% { opacity: 1; transform: rotate(3deg) scale(1.06); }
+  to { opacity: 1; transform: none; }
+}

@@ -29,6 +29,10 @@ export type Job = Summary & {
   attempt?: number;
   tokens?: number;
   provider?: string;
+  workflow?: string;
+  worker_error?: string;
+  inspection?: string;
+  can_inspect?: boolean;
   url?: string;
   sha?: string;
   deployment?: string;

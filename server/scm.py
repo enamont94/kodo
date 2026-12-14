@@ -130,7 +130,11 @@ def discover(inst, ttl=60):
 
 _granted: dict = {}
 
-NEEDED = {"actions": "Actions", "contents": "Contents", "pull_requests": "Pull requests"}
+NEEDED = {
+    "actions": "Actions",
+    "contents": "Contents",
+    "pull_requests": "Pull requests",
+}
 
 
 def granted(inst, ttl=60):
@@ -187,12 +191,41 @@ def dispatch():
         {"actions": "write"},
         [repo.split("/")[1]],
     )
-    httpx.post(
+    response = httpx.post(
         f"https://api.github.com/repos/{repo}/actions/workflows/kodo-worker.yml/dispatches",
-        headers={"Authorization": "Bearer " + t},
+        headers={"Authorization": "Bearer " + t, "X-GitHub-Api-Version": "2026-03-10"},
         json={"ref": os.getenv("KODO_RUNNER_REF", "main")},
         timeout=15,
     ).raise_for_status()
+
+    if response.status_code == 200:
+        return response.json().get("workflow_run_id")
+
+
+def run_status(run):
+    repo = os.environ["KODO_RUNNER_REPO"]
+    t = token(
+        os.environ["KODO_RUNNER_INSTALLATION"],
+        {"actions": "read"},
+        [repo.split("/")[1]],
+    )
+    result = (
+        httpx.get(
+            f"https://api.github.com/repos/{repo}/actions/runs/{int(run)}",
+            headers={"Authorization": "Bearer " + t},
+            timeout=6,
+        )
+        .raise_for_status()
+        .json()
+    )
+    return result.get("conclusion")
+
+
+def reader(j, cfg):
+    if not store.demo():
+        return token(
+            cfg["installation"], {"contents": "read"}, [j["repo"].split("/")[1]]
+        )
 
 
 def api(j, cfg, method, path, **body):
@@ -238,7 +271,7 @@ def clone(j, cfg, p):
         "--",
         src,
         str(p),
-        token=installation(j, cfg),
+        token=reader(j, cfg),
     )
     j["base"] = git(p, "rev-parse", "HEAD").strip()
     j["head"] = "kodo/" + j["id"]
