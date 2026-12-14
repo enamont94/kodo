@@ -30,13 +30,26 @@ import {
   MessageSquare,
   LoaderCircle,
 } from "lucide-react";
-const base = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const sb = process.env.NEXT_PUBLIC_SUPABASE_URL
-  ? createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-    )
-  : null;
+const configuredApi = process.env.NEXT_PUBLIC_API_URL?.trim().replace(/\/+$/, "");
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+const sb = supabaseUrl && anonKey ? createClient(supabaseUrl, anonKey) : null;
+
+function apiBase() {
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+  if (!configuredApi && local) return "http://localhost:8000";
+  if (!configuredApi) throw Error("Adresse du serveur Kodo manquante. Configurez NEXT_PUBLIC_API_URL sur Vercel puis redéployez.");
+  let url;
+  try {
+    url = new URL(configuredApi);
+  } catch {
+    throw Error("Adresse du serveur Kodo invalide.");
+  }
+  if (!local && (url.protocol !== "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
+    throw Error("Configurez une adresse HTTPS publique pour le serveur Kodo.");
+  return configuredApi;
+}
+
 const labels = {
   queued: "En attente",
   running: "En cours",
@@ -147,6 +160,7 @@ function Circuit() {
 export default function Studio() {
   const [auth, login] = useState(null),
     [data, set] = useState(),
+    [offline, setOffline] = useState(false),
     [repo, R] = useState(""),
     [branch, B] = useState(""),
     [model, M] = useState(""),
@@ -175,7 +189,7 @@ export default function Studio() {
     M(d?.projects[k]?.models[0] || "");
   }
   async function api(path, body, signal) {
-    const r = await fetch(base + path, {
+    const r = await fetch(apiBase() + path, {
       headers: {
         "Content-Type": "application/json",
         ...(auth ? { Authorization: "Bearer " + auth.access_token } : {}),
@@ -193,7 +207,7 @@ export default function Studio() {
   const fail = (e) => {
     if (e.name !== "AbortError")
       E(
-        e.message === "Failed to fetch"
+        /^(Failed to fetch|Load failed|NetworkError)/i.test(e.message)
           ? "API inaccessible. Vérifiez la connexion au serveur Kodo."
           : e.message,
       );
@@ -206,12 +220,18 @@ export default function Studio() {
     }
   }, []);
   function refresh() {
-    api("/studio")
+    setOffline(false);
+    E("");
+    api("/studio", undefined, AbortSignal.timeout(15000))
       .then((d) => {
         set(d);
         if (!repo) select(Object.keys(d.projects)[0] || "", d);
       })
-      .catch(fail);
+      .catch((e) => {
+        setOffline(true);
+        if (e.name === "TimeoutError") E("Le serveur Kodo ne répond pas.");
+        else fail(e);
+      });
   }
   useEffect(() => {
     if (!sb || auth) refresh();
@@ -447,7 +467,9 @@ export default function Studio() {
                 ? data.free
                   ? "Gratuit uniquement"
                   : "Connecté"
-                : "Connexion…"}
+                : offline
+                  ? <button type="button" onClick={refresh}>Hors ligne · Réessayer</button>
+                  : "Connexion…"}
           </div>
         </header>
         {err && (
