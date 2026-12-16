@@ -203,14 +203,27 @@ def assist(j, cfg, files, signals, ask, automatic=False):
     with store.action(
         j["id"], "model", name + " · Gemini", str(len(public)) + " fichiers autorisés"
     ) as proof:
-        data = httpx.post(
-            "https://generativelanguage.googleapis.com/v1beta/models/" + m["id"] + ":generateContent",
-            headers={"x-goog-api-key": key},
-            timeout=25,
-            json={"systemInstruction": {"parts": [{"text": system}]},
-                  "contents": [{"role": "user", "parts": [{"text": payload}]}],
-                  "generationConfig": {"maxOutputTokens": 2048 if ask else 4096}},
-        ).raise_for_status().json()
+        for model_id in list(dict.fromkeys([m["id"], *available]))[:4]:
+            m["id"] = model_id
+            store.event(j["id"], "Gemini · " + model_id)
+            response = httpx.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/" + model_id + ":generateContent",
+                headers={"x-goog-api-key": key},
+                timeout=12,
+                json={"systemInstruction": {"parts": [{"text": system}]},
+                      "contents": [{"role": "user", "parts": [{"text": payload}]}],
+                      "generationConfig": {"maxOutputTokens": 2048 if ask else 4096}},
+            )
+            if response.is_success:
+                break
+            try:
+                reason = response.json().get("error", {}).get("status", "")
+            except ValueError:
+                reason = ""
+            store.event(j["id"], model_id + " · HTTP " + str(response.status_code) + " · " + re.sub(r"[^A-Z_]", "", str(reason))[:60])
+            if response.status_code not in (404, 429):
+                response.raise_for_status()
+        data = response.raise_for_status().json()
         message = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"] if not p.get("thought"))
         if (
             not isinstance(message, str)
