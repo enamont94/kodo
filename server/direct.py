@@ -291,24 +291,13 @@ def run(i):
         )
         response = None if ask else local_answer(j, files)
         failure = "Aucun modèle gratuit compatible n’est configuré."
-        candidates = [j["model"]]
-        for name in (
-            cfg.get("models", [])
-            if not response
-            and gateway.allowed(cfg, j["model"])
-            and not gateway.registry()[j["model"]].get("local")
-            else []
-        ):
-            model = gateway.registry().get(name, {})
-            if (
-                name != j["model"]
-                and gateway.allowed(cfg, name)
-                and model.get("free") is True
-                and not model.get("local")
-                and model.get("id", "").endswith(":free")
-            ):
-                candidates.append(name)
-                break
+        candidates = list(dict.fromkeys([j["model"], *cfg.get("fallback", []), *cfg.get("models", [])]))
+        candidates = [
+            name for name in candidates
+            if gateway.allowed(cfg, name)
+            and gateway.registry().get(name, {}).get("free") is True
+            and not gateway.registry().get(name, {}).get("local")
+        ][:3]
         for name in candidates:
             if response or store.get(i)["state"] != "analyzing":
                 break
@@ -328,7 +317,7 @@ def run(i):
                     404: "Aucun fournisseur disponible pour ce modèle avec les règles de confidentialité actuelles.",
                 }.get(status, f"Le fournisseur a renvoyé une erreur HTTP {status}.")
                 store.event(i, failure)
-                if status in (401, 403):
+                if status == 401:
                     break
             except httpx.RequestError:
                 failure = "Le modèle ne répond pas. Réessaie dans un instant."
@@ -350,7 +339,7 @@ def run(i):
         if j.get("attachment"):
             j["answer"] += "\nPièce jointe non traitée en mode direct."
         store.change(
-            j, "draft" if j.get("diff") else "answered" if response or ask else "failed"
+            j, "draft" if j.get("diff") else "answered" if response else "failed"
         )
     except Exception as e:  # noqa: BLE001 - mark background jobs as failed
         store.event(i, "Analyse directe interrompue · " + type(e).__name__)
