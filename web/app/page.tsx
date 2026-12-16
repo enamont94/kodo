@@ -74,6 +74,23 @@ function supabase(url?: string, key?: string) {
   if (!clients.has(url)) clients.set(url, createClient(url, key));
   return clients.get(url)!;
 }
+// Render model text as React nodes, never as executable HTML.
+function Answer({ value }: { value: string }) {
+  const inline = (line: string) => line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) =>
+    part.startsWith("**") && part.endsWith("**") ? <strong key={i}>{part.slice(2,-2)}</strong> :
+    part.startsWith("`") && part.endsWith("`") ? <code key={i}>{part.slice(1,-1)}</code> : part);
+  return <div className="answerText">{value.split(/(```[\s\S]*?```)/g).map((block, i) => {
+    if (block.startsWith("```")) return <pre key={i}><code>{block.slice(3,-3).replace(/^[\w+-]*\n/, "")}</code></pre>;
+    return <Fragment key={i}>{block.split("\n").filter(line => line.trim()).map((line, n) => {
+      const heading = line.match(/^#{1,6}\s+(.+)/);
+      const bullet = line.match(/^\s*[-*]\s+(.+)/);
+      const numbered = line.match(/^\s*(\d+)\.\s+(.+)/);
+      if (heading) return <h3 key={n}>{inline(heading[1])}</h3>;
+      if (bullet || numbered) return <div className="answerBullet" key={n}><span>{numbered ? numbered[1]+"." : "•"}</span><div>{inline((numbered || bullet)![numbered ? 2 : 1])}</div></div>;
+      return <p key={n}>{inline(line)}</p>;
+    })}</Fragment>;
+  })}</div>;
+}
 const tabs = [
   ["Graphe", Network],
   ["Diff", GitCompare],
@@ -619,7 +636,7 @@ export default function App() {
               Nouvelle conversation
               <Plus />
             </Button>
-            <h3>Projets</h3>
+            <details className="repoSection"><summary><FolderGit2 /> Projets <small>{Object.keys(data?.projects || {}).length}</small></summary>
             {Object.keys(data?.projects || {}).length > 8 && (
               <input
                 className="search"
@@ -664,6 +681,7 @@ export default function App() {
                 <span>Ajouter un dépôt GitHub</span>
               </a>
             )}
+            </details>
             <h3>Historique</h3>
             <input
               className="search"
@@ -840,7 +858,7 @@ export default function App() {
                       <Fragment key={n}>
                         <div className="bubble">{t.prompt}</div>
                         <div className="reply">
-                          {labels[t.answer] || t.answer}
+                          <Answer value={labels[t.answer] || t.answer} />
                         </div>
                       </Fragment>
                     ))}
@@ -849,9 +867,9 @@ export default function App() {
                       <div className="sender">
                         <Mark /> Kodo
                       </div>
-                      <p className={"result " + state}>
-                        {state === "failed" ? "Je n’ai pas pu terminer cette demande. Réessaie dans un instant." : active(state) ? "Je travaille sur ta demande…" : job.answer || labels[state] || state}
-                      </p>
+                      <div className={"result " + state}>
+                        <Answer value={state === "failed" ? "Je n’ai pas pu terminer cette demande. Réessaie dans un instant." : active(state) ? "Je travaille sur ta demande…" : (job.answer || labels[state] || state).replace(/\n\nAucun diff préparé\.$/, "")} />
+                      </div>
                       <details className="activity"><summary>Détails de la mission</summary>
                       {state === "failed" && <p className="diagnostic">{job.answer || job.worker_error}</p>}
                       {job.steps.map((s) => (
