@@ -148,9 +148,14 @@ def local_answer(j, files):
 
 def assist(j, cfg, files, signals, ask, automatic=False):
     name = "Gemini Flash"
-    m = {"id": "gemini-2.5-flash", "context_bytes": 16000}
     url = "https://generativelanguage.googleapis.com/v1beta/openai"
     key = os.environ["GEMINI_API_KEY"]
+    catalog = httpx.get("https://generativelanguage.googleapis.com/v1beta/models", headers={"x-goog-api-key": key}, params={"pageSize": 100}, timeout=6).raise_for_status().json()
+    available = [item["name"].removeprefix("models/") for item in catalog.get("models", []) if "generateContent" in item.get("supportedGenerationMethods", []) and re.fullmatch(r"gemini-\d+(?:\.\d+)?-flash(?:-lite)?", item.get("name", "").removeprefix("models/"))]
+    preferred = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    if not available:
+        raise ValueError("Aucun Gemini Flash stable accessible")
+    m = {"id": preferred if preferred in available else sorted(available, reverse=True)[0], "context_bytes": 16000}
     # Never infer permission to disclose source from repository access.
     public = {}
     for path, body in files.items():
@@ -243,7 +248,7 @@ def assist(j, cfg, files, signals, ask, automatic=False):
             patch = ""
         answer = answer[:3500]
         j["tokens"] = int((data.get("usage") or {}).get("total_tokens", 0))
-        j["provider"] = name
+        j["provider"] = m["id"]
         proof["proof"] = str(j["tokens"]) + " tokens"
         if patch:
             j["diff"] = patch
