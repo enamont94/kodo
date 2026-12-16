@@ -148,35 +148,6 @@ function Select({
     </label>
   );
 }
-function Hero() {
-  return (
-    <div className="hero">
-      <svg viewBox="0 0 640 164" aria-hidden="true">
-        {[1, -1].map((n) => (
-          <g key={n} transform={n === 1 ? "" : "translate(640,0) scale(-1,1)"}>
-            {[
-              "M32 82 H314",
-              "M92 37 H176 Q182 37 187 42 L208 63 Q213 68 220 68 H307",
-              "M148 127 H209 Q214 127 219 122 L240 101 Q245 96 251 96 H309",
-              "M190 13 H218 L256 51 H310",
-              "M56 113 H138 L157 94 H200",
-            ].map((d, i) => (
-              <g key={d}>
-                <path d={d} />
-                <circle
-                  cx={[32, 92, 148, 190, 56][i]}
-                  cy={[82, 37, 127, 13, 113][i]}
-                  r={i < 3 ? 4 : 2.5}
-                />
-              </g>
-            ))}
-          </g>
-        ))}
-      </svg>
-      <Mark />
-    </div>
-  );
-}
 export default function App() {
   const [auth, login] = useState<Session | null>(null),
     [data, set] = useState<Studio>(),
@@ -297,7 +268,7 @@ export default function App() {
   }
   useEffect(() => {
     S(innerWidth >= 920);
-    theme(localStorage.theme === "light");
+    theme(localStorage.theme ? localStorage.theme === "light" : !matchMedia("(prefers-color-scheme: dark)").matches);
     const viewport = () => {
       document.documentElement.style.setProperty(
         "--vh",
@@ -442,7 +413,7 @@ export default function App() {
     enable([]);
     H((n) => n + 1);
     Z(true);
-    V(!!i && innerWidth >= 920);
+    V(false);
     if (innerWidth < 920) S(false);
     history.replaceState(null, "", i ? "/?job=" + i : "/");
   }
@@ -641,7 +612,7 @@ export default function App() {
             </div>
             <Button variant="outline" className="new" onClick={() => open()}>
               <SquarePen />
-              Nouvelle mission
+              Nouvelle conversation
               <Plus />
             </Button>
             <h3>Projets</h3>
@@ -846,10 +817,7 @@ export default function App() {
                     initial={{ opacity: 0, y: 6 }}
                     animate={{ opacity: 1, y: 0 }}
                   >
-                    <Hero />
-                    <h1>
-                      You ask. <em>It codes.</em>
-                    </h1>
+                    <h1>Sur quoi travaillons-nous ?</h1>
                     <p>
                       {demo
                         ? "Essayez une modification sur le dépôt local."
@@ -874,7 +842,8 @@ export default function App() {
                       <p className={"result " + state}>
                         {job.answer || labels[state] || state}
                       </p>
-                      {job.steps.slice(-4).map((s) => (
+                      <details className="activity"><summary>Activité · {job.steps.length} étapes</summary>
+                      {job.steps.map((s) => (
                         <button
                           key={s.id}
                           className="line"
@@ -890,6 +859,7 @@ export default function App() {
                           </small>
                         </button>
                       ))}
+                      </details>
                       {!job.answer && (job.worker_error || ["failed", "interrupted"].includes(state)) && (
                         <p role="alert">{job.worker_error || job.events.at(-2)?.[1]}</p>
                       )}
@@ -960,7 +930,7 @@ export default function App() {
                         )}
                       </div>
                     </div>
-                    <div className="quick">
+                    <details className="technical"><summary>Outils techniques</summary><div className="quick">
                       {tabs.map(([name, Icon], n) => (
                         <button
                           key={name}
@@ -974,6 +944,7 @@ export default function App() {
                         </button>
                       ))}
                     </div>
+                    </details>
                     <div ref={bottom} />
                   </div>
                 ) : (
@@ -1040,7 +1011,7 @@ export default function App() {
                       onClick={() => A(!ask)}
                     >
                       {ask ? <MessageSquare /> : <Braces />}
-                      {ask ? "Question" : "Code"}
+                      {ask ? "Discussion" : "Agent"}
                     </button>
                     <Select
                       icon={Box}
@@ -1059,11 +1030,11 @@ export default function App() {
                     </button>
                     <button
                       className="go"
-                      aria-label="Lancer la mission"
-                      disabled={!ready}
-                      onClick={() => send()}
+                      aria-label={active(state) ? "Arrêter la mission" : "Lancer la mission"}
+                      disabled={active(state) ? pending : !ready}
+                      onClick={() => send(active(state) ? "stop" : "")}
                     >
-                      <ArrowUp />
+                      {active(state) ? <span className="stopGlyph" /> : <ArrowUp />}
                     </button>
                   </div>
                 </div>
