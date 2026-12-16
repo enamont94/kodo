@@ -7,7 +7,12 @@
       "installation": 192982177,
       "local": false,
       "models": [
-        "Qwen Coder"
+        "Qwen Coder",
+        "GLM 5.3",
+        "Gemma 4 31B",
+        "Nemotron Lightning",
+        "Gemma 4 26B",
+        "Nemotron Ultra"
       ],
       "merge": false,
       "auto_merge": false,
@@ -20,7 +25,15 @@
         "typecheck": "python -m compileall -q .",
         "test": "python -m compileall -q .",
         "build": "python -m compileall -q ."
-      }
+      },
+      "fallback": [
+        "Qwen Coder",
+        "GLM 5.3",
+        "Gemma 4 31B",
+        "Nemotron Lightning",
+        "Gemma 4 26B",
+        "Nemotron Ultra"
+      ]
     },
     "enamont94/kodo": {
       "branches": [
@@ -33,6 +46,13 @@
         "build": "python -m compileall -q ."
       },
       "models": [
+        "GLM 5.3",
+        "Gemma 4 31B",
+        "Nemotron Lightning",
+        "Gemma 4 26B",
+        "Nemotron Ultra"
+      ],
+      "fallback": [
         "GLM 5.3",
         "Gemma 4 31B",
         "Nemotron Lightning",
