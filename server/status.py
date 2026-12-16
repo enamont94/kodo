@@ -2,6 +2,9 @@
 
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
+
+import httpx
 
 from . import gateway, store
 
@@ -90,7 +93,32 @@ def _models():
         names = list(gateway.registry())
     except ValueError:
         return False, "MODELS n’est pas un JSON valide"
-    return bool(names), ", ".join(names) if names else "MODELS manquante"
+    if not names:
+        return False, "MODELS manquante"
+    def probe(name):
+        m = gateway.registry()[name]
+        if not m.get("local") and (m.get("free") is not True or not m.get("id", "").endswith(":free")):
+            return name, "non autorisé"
+        try:
+            url, key = gateway.endpoint(m)
+            body = {"model": m["id"], "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 16}
+            if not m.get("local"):
+                if url.rstrip("/") != "https://openrouter.ai/api/v1":
+                    return name, "endpoint non autorisé"
+                body["provider"] = {"data_collection": "deny", "max_price": {"prompt": 0, "completion": 0, "request": 0}}
+            response = httpx.post(url.rstrip("/") + "/chat/completions", headers={"Authorization": "Bearer " + key}, json=body, timeout=6)
+            response.raise_for_status()
+            return name, "OK" if response.json().get("choices") else "réponse vide"
+        except httpx.HTTPStatusError as exc:
+            return name, "HTTP " + str(exc.response.status_code)
+        except KeyError:
+            return name, "configuration manquante"
+        except Exception as exc:
+            return name, type(exc).__name__
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(probe, names[:6]))
+    return any(state == "OK" for _, state in results), " · ".join(name + ": " + state for name, state in results)
+
 
 
 def report():
@@ -104,7 +132,7 @@ def report():
         worker = _check(
             "worker",
             "Analyse directe · sans GitHub Actions",
-            scm.has_key(),
+            False,
             "Lecture et brouillons · tests Docker et publication indisponibles"
             if scm.has_key()
             else "GitHub App à configurer",
@@ -191,7 +219,7 @@ def report():
             _check("database", "Base de données", db_ok, db_detail),
             _check("queue", "File de tâches", q_ok, q_detail),
             _check("projects", "Dépôts", p_ok, p_detail),
-            _check("models", "Fournisseurs IA", m_ok, m_detail),
+            _check("models", "Fournisseurs IA", m_ok, m_detail, required=False),
             _check(
                 "github",
                 "GitHub App",
