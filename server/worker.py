@@ -1,6 +1,7 @@
 import html
 import re
 import time
+import threading
 
 from . import checks, gateway, hub, scm, store, team
 
@@ -259,11 +260,18 @@ if __name__ == "__main__":
     if "--drain" in sys.argv:
         drain()
         sys.exit(0)
-    beat = 0
+    def heartbeat():
+        while True:
+            try:
+                store.beat(persistent=True)
+            except Exception:
+                import logging
+                logging.exception('Worker heartbeat failed')
+            time.sleep(15)
+
+    store.beat(persistent=True)
+    threading.Thread(target=heartbeat, daemon=True).start()
     while True:
-        if time.time() - beat > 15:
-            store.beat(persistent=True)
-            beat = time.time()
         job = store.next_job()
         if job:
             run(job)
