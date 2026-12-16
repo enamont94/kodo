@@ -247,7 +247,20 @@ def drain(idle=25):
         store.beat()
         job = store.next_job()
         if job:
-            run(job)
+            stop = threading.Event()
+            def keep_alive():
+                while not stop.wait(10):
+                    try:
+                        store.beat()
+                    except Exception:
+                        pass
+            thread = threading.Thread(target=keep_alive, daemon=True)
+            thread.start()
+            try:
+                run(job)
+            finally:
+                stop.set()
+                thread.join(timeout=1)
             last = time.time()
         else:
             time.sleep(1)
