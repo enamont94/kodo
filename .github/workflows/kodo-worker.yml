@@ -1,7 +1,7 @@
 # Free cloud worker: Kodo's API dispatches this workflow whenever a mission is
 # queued, approved or merged. The run executes every ready mission, then stops.
 # Secrets (Settings → Secrets and variables → Actions): DATABASE_URL, REDIS_URL,
-# LITELLM_KEY, KODO_APP_PRIVATE_KEY. Projects and models come from kodo.json.
+# GEMINI_API_KEY, KODO_APP_PRIVATE_KEY. Projects and models come from kodo.json.
 name: Kodo worker
 on:
   workflow_dispatch:
@@ -35,9 +35,8 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           REDIS_URL: ${{ secrets.REDIS_URL }}
-          LITELLM_KEY: ${{ secrets.LITELLM_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_PRIVATE_KEY: ${{ secrets.KODO_APP_PRIVATE_KEY }}
-          LITELLM_URL: https://openrouter.ai/api/v1
           GITHUB_APP_ID: "6221498"
           FREE_ONLY: "true"
           KODO_HOME: ${{ runner.temp }}/kodo
