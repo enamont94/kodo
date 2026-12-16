@@ -1047,3 +1047,46 @@ aside h3 { margin-top:18px; }
 .reply .result { margin-top:14px; }
 header .pick:first-of-type span { max-width:min(36vw,280px); }
 @media(max-width:600px) { .answerText { font-size:15px; line-height:1.65; } .thread { padding-top:20px; } header .pick:first-of-type span { max-width:32vw; } }
+
+/* Kodo design system — semantic tokens and responsive primitives */
+:root {
+ --radius-sm:8px; --radius-md:12px; --radius-lg:20px; --radius-xl:28px;
+ --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px; --space-6:24px;
+ --focus: #ff6500; --ease:cubic-bezier(.2,.8,.2,1);
+ --bg:#171717; --bar:#101010; --surface:#242424; --hover:#303030; --line:#393939;
+}
+:root[data-theme="light"] { --bg:#fff; --bar:#f7f7f5; --surface:#fafaf9; --hover:#efefed; --line:#e4e4e0; }
+button,.pick,a { border-radius:var(--radius-sm); transition:background .16s var(--ease),color .16s var(--ease); }
+button:focus-visible,a:focus-visible,summary:focus-visible,textarea:focus-visible { outline:2px solid var(--focus); outline-offset:3px; }
+aside { padding-inline:12px; }
+aside .brand { min-height:60px; font-size:17px; }
+aside .new { min-height:44px; margin-bottom:8px; }
+aside .item { min-height:36px; padding:7px 10px; font-size:13px; }
+aside .profile { margin-top:12px; padding:12px 6px; }
+aside .profile span { flex:1; min-width:0; max-width:none; }
+aside .search { background:transparent; border-color:var(--line); min-height:38px; }
+header { gap:8px; }
+.thread,.dock { width:min(780px,100%); }
+.thread { padding-bottom:24px; }
+.reply { margin-inline:0; }
+.answerText { font-size:16px; line-height:1.72; }
+.answerText h3 { letter-spacing:-.025em; }
+.answerText pre { border-radius:var(--radius-md); }
+.bubble { padding:12px 18px; border-radius:var(--radius-lg); }
+.composer { border-radius:var(--radius-xl); background:var(--surface); padding:12px; }
+.composer:focus-within { border-color:var(--muted); }
+.composer textarea { min-height:44px; }
+.composer .tools { flex-wrap:nowrap; }
+.activity summary,.technical summary { min-height:32px; }
+@media(max-width:919px) {
+ aside { width:min(88vw,320px); }
+ header { height:54px; gap:4px; }
+ .thread { padding-inline:18px; }
+ .dock { padding-inline:12px; }
+ .answerText { font-size:16px; line-height:1.65; }
+ .composer .tools button { min-width:40px; min-height:44px; }
+ .composer .modelLabel { white-space:nowrap; }
+ .bubble { max-width:90%; }
+}
+@media(max-width:360px) { .composer .mode { font-size:11px; padding:4px; } .composer .tools { gap:2px; } .composer .modelLabel { font-size:11px; } }
+@media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:.01ms!important; transition-duration:.01ms!important; scroll-behavior:auto!important; } }
