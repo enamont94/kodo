@@ -1090,3 +1090,21 @@ header { gap:8px; }
 }
 @media(max-width:360px) { .composer .mode { font-size:11px; padding:4px; } .composer .tools { gap:2px; } .composer .modelLabel { font-size:11px; } }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:.01ms!important; transition-duration:.01ms!important; scroll-behavior:auto!important; } }
+
+/* Structured audit reports */
+.answerTable { max-width:100%; overflow-x:auto; margin:18px 0 24px; border:1px solid var(--line); border-radius:12px; }
+.answerTable table { width:100%; border-collapse:collapse; font-size:14px; text-align:left; }
+.answerTable th,.answerTable td { padding:11px 14px; border-bottom:1px solid var(--line); vertical-align:top; min-width:95px; }
+.answerTable th { font-weight:650; background:var(--surface); }
+.answerTable tr:last-child td { border-bottom:0; }
+.answerTable tbody tr:hover { background:var(--hover); }
+.answerTask { display:flex; align-items:flex-start; gap:10px; padding:7px 0; cursor:pointer; font-size:15px; }
+.answerTask input { width:17px; height:17px; margin-top:5px; flex:none; }
+.answerTask:has(input:checked) span { color:var(--muted); text-decoration:line-through; }
+.answerProgress { display:grid; gap:8px; margin:12px 0 20px; }
+.answerProgress progress { width:100%; height:7px; accent-color:var(--good); }
+.answerCode { border:1px solid var(--line); border-radius:12px; overflow:hidden; margin:14px 0; }
+.answerCode > div { display:flex; align-items:center; justify-content:space-between; padding:4px 12px; background:var(--surface); }
+.answerCode button { font-size:12px; }
+.answerCode pre { margin:0; border:0; border-radius:0; }
+@media(max-width:600px){ .answerTable th,.answerTable td { padding:10px; font-size:13px; } .answerText h3 { font-size:18px; } }
