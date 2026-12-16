@@ -168,6 +168,7 @@ export default function App() {
     [files, L] = useState<string[]>([]),
     [code, C] = useState(""),
     [pending, W] = useState(false),
+    [sendingText, setSendingText] = useState(""),
     [reload, H] = useState(0),
     [light, theme] = useState(false),
     [right, V] = useState(false),
@@ -435,6 +436,7 @@ export default function App() {
       return;
     E("");
     W(true);
+    if (!action) { setSendingText(prompt); P(""); }
     try {
       const result = action
         ? await api("/jobs/" + id + "/" + action, {})
@@ -451,8 +453,10 @@ export default function App() {
       if (action && result.id === id) H((n) => n + 1);
       else open(result.id);
     } catch (e) {
+      if (!action) P(prompt);
       fail(e);
     } finally {
+      setSendingText("");
       W(false);
     }
   }
@@ -811,7 +815,13 @@ export default function App() {
           {center && (
             <article className={job ? "session" : ""}>
               <div className="scroll">
-                {!id ? (
+                {sendingText ? (
+                  <div className="thread" aria-live="polite">
+                    {job && <><div className="bubble">{job.prompt}</div><div className="reply">{job.answer}</div></>}
+                    <div className="bubble">{sendingText}</div>
+                    <div className="reply"><div className="sender"><Mark /> Kodo</div><p>Envoi en cours…</p></div>
+                  </div>
+                ) : !id ? (
                   <motion.section
                     className="intro"
                     initial={{ opacity: 0, y: 6 }}
