@@ -199,7 +199,7 @@ export default function App() {
     [status, setStatus] = useState<Status>(),
     [statusErr, setStatusErr] = useState(""),
     [sb, setClient] = useState<SupabaseClient | null>(null),
-    [gate, setGate] = useState(true),
+    [gate, setGate] = useState(false),
     [find, setFind] = useState("");
   const input = useRef<HTMLInputElement>(null),
     box = useRef<HTMLTextAreaElement>(null),
@@ -329,7 +329,7 @@ export default function App() {
     const sub = sb.auth.onAuthStateChange((_, s) => login(s));
     return () => sub.data.subscription.unsubscribe();
   }, [sb]);
-  const locked = gate || !status?.ready || (!!sb && !auth);
+  const locked = gate || !status?.ready || (!status?.demo && (!sb || !auth));
   useEffect(() => {
     if (!locked) refresh();
   }, [locked, auth, reload]);
