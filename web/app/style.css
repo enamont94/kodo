@@ -1019,3 +1019,31 @@ aside { overflow-y:auto; }
 .sender { font-size:14px; }
 .reply .actions button { border-radius:18px; }
 @media(max-width:919px){ .thread { padding-inline:16px; } .composer textarea { font-size:16px; } .composer button { min-height:40px; } }
+
+/* Compact project navigation and readable model responses */
+.repoSection { flex-shrink:0; margin-top:14px; min-width:0; }
+.repoSection summary { display:flex; align-items:center; gap:9px; cursor:pointer; padding:10px 9px; border-radius:9px; font-size:13px; color:var(--muted); list-style:none; }
+.repoSection summary::-webkit-details-marker { display:none; }
+.repoSection summary small { margin-left:auto; }
+.repoSection summary::after { content:"›"; font-size:20px; line-height:1; }
+.repoSection[open] summary::after { transform:rotate(90deg); }
+.repoSection summary:hover { background:var(--hover); color:var(--ink); }
+.repoSection .projects { max-height:30dvh; margin-top:6px; }
+aside .grow.overflow-auto { min-height:80px; }
+aside .item { width:100%; min-width:0; text-align:left; }
+aside .item span { flex:1; min-width:0; }
+aside h3 { margin-top:18px; }
+.answerText { font-size:15px; line-height:1.75; white-space:normal; overflow-wrap:anywhere; }
+.answerText p { margin:0 0 12px; }
+.answerText h3 { color:var(--ink); font-size:17px; font-weight:650; margin:20px 0 9px; }
+.answerText strong { font-weight:650; }
+.answerText code { display:inline; margin:0; font-size:.86em; background:var(--hover); color:var(--ink); border-radius:5px; padding:2px 5px; }
+.answerText pre { background:var(--surface); border:1px solid var(--line); padding:14px; border-radius:12px; overflow-x:auto; white-space:pre; margin:14px 0; }
+.answerText pre code { background:none; padding:0; }
+.answerBullet { display:flex; align-items:baseline; gap:10px; margin:5px 0 9px; }
+.answerBullet > span { flex:none; color:var(--muted); min-width:16px; }
+.answerBullet > div { min-width:0; }
+.reply { margin-bottom:28px; }
+.reply .result { margin-top:14px; }
+header .pick:first-of-type span { max-width:min(36vw,280px); }
+@media(max-width:600px) { .answerText { font-size:15px; line-height:1.65; } .thread { padding-top:20px; } header .pick:first-of-type span { max-width:32vw; } }
