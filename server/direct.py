@@ -146,16 +146,27 @@ def local_answer(j, files):
     return None
 
 
+def gemini_models(key):
+    names = []
+    params = {"pageSize": 100}
+    for _ in range(5):
+        catalog = httpx.get("https://generativelanguage.googleapis.com/v1beta/models", headers={"x-goog-api-key": key}, params=params, timeout=6).raise_for_status().json()
+        names.extend(item["name"].removeprefix("models/") for item in catalog.get("models", []) if "generateContent" in item.get("supportedGenerationMethods", []) and re.fullmatch(r"gemini-\d+(?:\.\d+)?-flash(?:-lite)?", item.get("name", "").removeprefix("models/")))
+        if not catalog.get("nextPageToken"):
+            break
+        params["pageToken"] = catalog["nextPageToken"]
+    preferred = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    names = sorted(set(names), key=lambda n: (n != preferred, "lite" not in n, n))
+    if not names:
+        raise ValueError("Aucun Gemini Flash stable accessible")
+    return names
+
+
 def assist(j, cfg, files, signals, ask, automatic=False):
     name = "Gemini Flash"
-    url = "https://generativelanguage.googleapis.com/v1beta/openai"
     key = os.environ["GEMINI_API_KEY"]
-    catalog = httpx.get("https://generativelanguage.googleapis.com/v1beta/models", headers={"x-goog-api-key": key}, params={"pageSize": 100}, timeout=6).raise_for_status().json()
-    available = [item["name"].removeprefix("models/") for item in catalog.get("models", []) if "generateContent" in item.get("supportedGenerationMethods", []) and re.fullmatch(r"gemini-\d+(?:\.\d+)?-flash(?:-lite)?", item.get("name", "").removeprefix("models/"))]
-    preferred = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-    if not available:
-        raise ValueError("Aucun Gemini Flash stable accessible")
-    m = {"id": preferred if preferred in available else sorted(available, reverse=True)[0], "context_bytes": 16000}
+    available = gemini_models(key)
+    m = {"id": available[0], "context_bytes": 16000}
     # Never infer permission to disclose source from repository access.
     public = {}
     for path, body in files.items():
