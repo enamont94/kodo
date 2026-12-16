@@ -145,7 +145,7 @@ def local_answer(j, files):
     return None
 
 
-def assist(j, cfg, files, signals, ask):
+def assist(j, cfg, files, signals, ask, automatic=False):
     name = j["model"]
     m = gateway.registry().get(name, {})
     if (
@@ -203,7 +203,7 @@ def assist(j, cfg, files, signals, ask):
         )
     )
     with store.action(
-        j["id"], "model", name + " · gratuit", str(len(public)) + " fichiers autorisés"
+        j["id"], "model", ("Free Auto" if automatic else name) + " · gratuit", str(len(public)) + " fichiers autorisés"
     ) as proof:
         data = (
             httpx.post(
@@ -211,7 +211,7 @@ def assist(j, cfg, files, signals, ask):
                 headers={"Authorization": "Bearer " + key},
                 timeout=18,
                 json={
-                    "model": m["id"],
+                    "model": "openrouter/free" if automatic else m["id"],
                     "max_tokens": 700 if ask else 1800,
                     "provider": {
                         "data_collection": "deny",
@@ -254,7 +254,7 @@ def assist(j, cfg, files, signals, ask):
             patch = ""
         answer = answer[:3500]
         j["tokens"] = int((data.get("usage") or {}).get("total_tokens", 0))
-        j["provider"] = name
+        j["provider"] = data.get("model", name) if automatic else name
         proof["proof"] = str(j["tokens"]) + " tokens"
         if patch:
             j["diff"] = patch
@@ -298,12 +298,15 @@ def run(i):
             and gateway.registry().get(name, {}).get("free") is True
             and not gateway.registry().get(name, {}).get("local")
         ][:3]
-        for name in candidates:
+        attempts = [(name, False) for name in candidates]
+        if candidates:
+            attempts.insert(0, (candidates[0], True))
+        for name, automatic in attempts:
             if response or store.get(i)["state"] != "analyzing":
                 break
             attempt = dict(j, model=name)
             try:
-                response = assist(attempt, cfg, files, signals, ask)
+                response = assist(attempt, cfg, files, signals, ask, automatic=True) if automatic else assist(attempt, cfg, files, signals, ask)
                 if response:
                     for key in ("diff", "provider", "tokens"):
                         if key in attempt:
