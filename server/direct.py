@@ -203,24 +203,15 @@ def assist(j, cfg, files, signals, ask, automatic=False):
     with store.action(
         j["id"], "model", name + " · Gemini", str(len(public)) + " fichiers autorisés"
     ) as proof:
-        data = (
-            httpx.post(
-                url.rstrip("/") + "/chat/completions",
-                headers={"Authorization": "Bearer " + key},
-                timeout=18,
-                json={
-                    "model": m["id"],
-                    "max_tokens": 700 if ask else 1800,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": payload},
-                    ],
-                },
-            )
-            .raise_for_status()
-            .json()
-        )
-        message = data["choices"][0]["message"]["content"]
+        data = httpx.post(
+            "https://generativelanguage.googleapis.com/v1beta/models/" + m["id"] + ":generateContent",
+            headers={"x-goog-api-key": key},
+            timeout=25,
+            json={"systemInstruction": {"parts": [{"text": system}]},
+                  "contents": [{"role": "user", "parts": [{"text": payload}]}],
+                  "generationConfig": {"maxOutputTokens": 2048 if ask else 4096}},
+        ).raise_for_status().json()
+        message = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"] if not p.get("thought"))
         if (
             not isinstance(message, str)
             or not message.strip()
@@ -247,7 +238,7 @@ def assist(j, cfg, files, signals, ask, automatic=False):
         else:
             patch = ""
         answer = answer[:3500]
-        j["tokens"] = int((data.get("usage") or {}).get("total_tokens", 0))
+        j["tokens"] = int((data.get("usageMetadata") or {}).get("totalTokenCount", 0))
         j["provider"] = m["id"]
         proof["proof"] = str(j["tokens"]) + " tokens"
         if patch:
@@ -263,6 +254,10 @@ def run(i):
         cfg = store.projects(j["owner"])[j["repo"]]
         if j["branch"] not in cfg["branches"]:
             raise ValueError("Branche interdite")
+        if re.fullmatch(r"(?i)\s*(bonjour|salut|hello|coucou|ça va|comment ça va|merci|bonsoir)[\s!?.,]*", j["prompt"]):
+            j["answer"] = "Avec plaisir !" if j["prompt"].lower().strip(" !?.") == "merci" else "Salut ! Je suis là pour t’aider. Sur quoi travaillons-nous ?"
+            store.change(j, "answered")
+            return
         inspection.inspect(j, cfg)
         if store.get(i)["state"] != "analyzing":
             return
