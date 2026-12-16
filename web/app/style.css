@@ -977,3 +977,31 @@ a.item {
   65% { opacity: 1; transform: rotate(3deg) scale(1.06); }
   to { opacity: 1; transform: none; }
 }
+
+/* Conversation-first design */
+:root { --bg:#0d0d0d; --surface:#202020; --bar:#171717; --hover:#292929; }
+:root[data-theme="light"] { --bg:#fff; --surface:#fff; --bar:#f7f7f7; --hover:#f1f1f1; }
+body { font-family: -apple-system,BlinkMacSystemFont,"Inter Variable",sans-serif; letter-spacing:0; }
+header { border-bottom:0; }
+.intro h1 { font-size:clamp(25px,5vw,34px); letter-spacing:-.045em; font-weight:600; }
+.intro p { font-size:14px; }
+.composer { border-radius:28px; box-shadow:none; padding:10px 12px; }
+.composer textarea { min-height:48px; height:64px; max-height:160px; field-sizing:content; }
+.go,.go:hover { background:var(--ink); color:var(--bg); }
+.stopGlyph { width:13px; height:13px; border-radius:3px; background:currentColor; }
+.activity,.technical { border:1px solid var(--line); border-radius:14px; padding:10px 12px; margin:12px 0; }
+.activity summary,.technical summary { cursor:pointer; font-size:13px; color:var(--muted); }
+.technical .quick { border:0; padding-top:4px; }
+.bubble { border-radius:22px; font-size:16px; }
+.new { background:transparent; border:0; }
+aside { overflow-y:auto; }
+.tools { flex-wrap:wrap; }
+.tools .grow { flex:1; }
+@media(max-width:919px){
+ header { padding-inline:10px; }
+ .dock { padding-inline:10px; }
+ .composer button { min-height:44px; }
+ .go { width:44px; height:44px; }
+ .thread { padding-inline:16px; }
+ .modal { top:auto; bottom:0; left:0; transform:none; width:100%; border-radius:24px 24px 0 0; padding-bottom:max(24px,env(safe-area-inset-bottom)); }
+}
