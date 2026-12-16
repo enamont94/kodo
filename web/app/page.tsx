@@ -837,12 +837,13 @@ export default function App() {
                     <h2 className="bubble">{job.prompt}</h2>
                     <div className="reply">
                       <div className="sender">
-                        <Mark /> Kodo <small>{job.provider || (job.direct ? "Analyse directe" : job.model)}</small>
+                        <Mark /> Kodo
                       </div>
                       <p className={"result " + state}>
-                        {job.answer || labels[state] || state}
+                        {state === "failed" ? "Je n’ai pas pu terminer cette demande. Réessaie dans un instant." : active(state) ? "Je travaille sur ta demande…" : job.answer || labels[state] || state}
                       </p>
-                      <details className="activity"><summary>Activité · {job.steps.length} étapes</summary>
+                      <details className="activity"><summary>Détails de la mission</summary>
+                      {state === "failed" && <p className="diagnostic">{job.answer || job.worker_error}</p>}
                       {job.steps.map((s) => (
                         <button
                           key={s.id}
@@ -863,13 +864,13 @@ export default function App() {
                       {!job.answer && (job.worker_error || ["failed", "interrupted"].includes(state)) && (
                         <p role="alert">{job.worker_error || job.events.at(-2)?.[1]}</p>
                       )}
-                      {job.inspection && <p className="result">{job.inspection}</p>}
+                      {right && job.inspection && <p className="result">{job.inspection}</p>}
                       {job.sha && (
                         <code title={job.sha}>
                           {job.head} · {job.sha.slice(0, 8)}
                         </code>
                       )}
-                      {job.tokens != null && (
+                      {right && job.tokens != null && (
                         <small>
                           {job.tokens} tokens{job.attempt ? " · essai " + job.attempt : ""}
                         </small>
@@ -930,7 +931,7 @@ export default function App() {
                         )}
                       </div>
                     </div>
-                    <details className="technical"><summary>Outils techniques</summary><div className="quick">
+                    <details className="technical"><summary>Outils</summary><div className="quick">
                       {tabs.map(([name, Icon], n) => (
                         <button
                           key={name}
@@ -963,13 +964,13 @@ export default function App() {
                     ref={box}
                     aria-label="Mission"
                     maxLength={5000}
-                    rows={2}
+                    rows={1}
                     placeholder={
                       ask
                         ? "Posez une question sur le projet…"
                         : demo
                           ? "Remplace Bonjour par Bienvenue…"
-                          : "Décrivez votre prochaine modification…"
+                          : "Demander à Kodo"
                     }
                     value={prompt}
                     onChange={(e) => P(e.target.value)}
@@ -1013,13 +1014,7 @@ export default function App() {
                       {ask ? <MessageSquare /> : <Braces />}
                       {ask ? "Discussion" : "Agent"}
                     </button>
-                    <Select
-                      icon={Box}
-                      label="Modèle"
-                      options={cfg?.models || []}
-                      value={model}
-                      change={M}
-                    />
+                    <span className="modelLabel">{demo ? model : "Gemini"}</span>
                     <div className="grow" />
                     <button
                       aria-label="Dicter"
