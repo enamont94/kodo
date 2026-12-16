@@ -171,84 +171,51 @@ def complete(name, m, payload, role):
 
 
 def generate(j, cfg, files, errors, role="Developer", advice=None):
-    r = store.queue()
-    for name in dict.fromkeys([j["model"], *cfg.get("fallback", [])]):
-        if not allowed(cfg, name):
+    from .direct import gemini_models
+    key = os.environ["GEMINI_API_KEY"]
+    context = {}
+    for path, body in files.items():
+        if hashlib.sha256(body.encode()).hexdigest() != cfg.get("public_files", {}).get(path):
             continue
-        m = registry()[name]
-        key = "kodo:model:" + name
-        if r.exists(key + ":open"):
+        if SECRET.search(path) or SECRET.search(body):
             continue
-        rpm = key + ":" + str(int(time.time() / 60))
-        count = r.incr(rpm)
-        r.expire(rpm, 65)
-        if count > m.get("rpm", 5):
-            continue
-        # Remote context is restricted to explicitly reviewed public paths.
-        context = {}
-        for path, body in files.items():
-            if m.get("local") or hashlib.sha256(body.encode()).hexdigest() == cfg.get(
-                "public_files", {}
-            ).get(path):
-                if len(json.dumps({**context, path: body}).encode()) <= m.get(
-                    "context_bytes", 18000
-                ):
-                    context[path] = body
-                elif not context and m.get("local"):
-                    lines = body.splitlines()
-                    words = set(re.findall(r"\w{4,}", j["prompt"].lower()))
-                    matches = [
-                        idx
-                        for idx, line in enumerate(lines)
-                        if any(w in line.lower() for w in words)
-                    ]
-                    at = max(0, (matches or [0])[0] - 12)
-                    context[path] = "\n".join(lines[at : at + 80])[
-                        : m.get("context_bytes", 18000) // 6
-                    ]
-        if not context:
-            continue
-        payload = clean(
-            json.dumps(
-                {
-                    "goal": j["prompt"],
-                    "history": j.get("thread", []) if m.get("local") else [],
-                    "project": cfg.get("context", {}) if m.get("local") else {},
-                    "services": j.get("facts", {}) if m.get("local") else {},
-                    "advice": advice if m.get("local") else None,
-                    "attachment": j.get("attachment", "") if m.get("local") else "",
-                    "files": context,
-                    "errors": errors
-                    if m.get("local")
-                    else "Checks failed"
-                    if errors
-                    else "",
-                },
-                ensure_ascii=False,
-            )
-        )
+        if len(json.dumps({**context, path: body}).encode()) <= 48000:
+            context[path] = body
+    if not context:
+        raise ValueError("Aucun fichier source autorisé pour Gemini dans ce dépôt")
+    payload = clean(json.dumps({"goal": j["prompt"], "files": context,
+        "errors": "Checks failed" if errors else ""}, ensure_ascii=False))
+    system = SYSTEM if role == "Developer" else (
+        'Answer in French using observed file paths. Return JSON {"answer":"..."}'
+        if role == "Assistant" else
+        'Review the supplied files against the goal. Return JSON {"advice":"...","accepted":false} with accepted true only when justified.'
+    )
+    for model in gemini_models(key)[:4]:
         j["calls"] = j.get("calls", 0) + 1
         if j["calls"] > min(15, cfg.get("max_calls", 12)):
             raise RuntimeError("Budget d’appels épuisé")
-        store.event(j["id"], role + " · " + name)
-        try:
-            with store.action(
-                j["id"],
-                "model",
-                role + " · " + name,
-                source=str(len(context)) + " fichiers",
-            ) as evidence:
-                result, tokens = complete(name, m, payload, role)
-                if tokens:
-                    evidence["proof"] = str(tokens) + " tokens"
-            j["tokens"] = j.get("tokens", 0) + (tokens or 0)
-            j["provider"] = name
+        with store.action(j["id"], "model", role + " · " + model) as evidence:
+            response = httpx.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent",
+                headers={"x-goog-api-key": key},
+                json={"systemInstruction": {"parts": [{"text": system}]},
+                      "contents": [{"parts": [{"text": payload}]}],
+                      "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 4096}},
+                timeout=45)
+            if response.status_code in (404, 429, 503):
+                store.event(j["id"], model + " · HTTP " + str(response.status_code))
+                continue
+            response.raise_for_status()
+            data = response.json()
+            content = "".join(p.get("text", "") for c in data.get("candidates", []) for p in c.get("content", {}).get("parts", []) if not p.get("thought"))
+            result = json.loads(clean(content))
+            tokens = data.get("usageMetadata", {}).get("totalTokenCount", 0)
+            j["tokens"] = j.get("tokens", 0) + tokens
+            j["provider"] = model
+            evidence["proof"] = str(tokens) + " tokens"
             return result
-        except Exception as e:
-            code = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else getattr(e, "status_code", None)
-            r.setex(key + ":open", 120 if code in [429, 503] else 30, "1")
-            store.event(j["id"], f"Modèle indisponible · {code or type(e).__name__}")
-    raise RuntimeError("Aucun fournisseur autorisé disponible")
+    raise RuntimeError("Aucun modèle Gemini disponible")
+
 
 
 if __name__ == "__main__":
