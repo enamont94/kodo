@@ -110,12 +110,12 @@ def _models():
             response.raise_for_status()
             return name, "OK" if response.json().get("choices") else "réponse vide"
         except httpx.HTTPStatusError as exc:
-            return name, "HTTP " + str(exc.response.status_code)
+            return name, "HTTP " + str(exc.response.status_code) + (" · quota ou saturation" if exc.response.status_code == 429 else " · modèle ou route compatible indisponible" if exc.response.status_code == 404 else "")
         except KeyError:
             return name, "configuration manquante"
         except Exception as exc:
             return name, type(exc).__name__
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(probe, names[:6]))
     return any(state == "OK" for _, state in results), " · ".join(name + ": " + state for name, state in results)
 
