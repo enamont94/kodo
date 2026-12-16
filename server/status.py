@@ -117,6 +117,15 @@ def _models():
             return name, type(exc).__name__
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(probe, ["Free Auto", *names[:6]]))
+    if os.getenv("GEMINI_API_KEY"):
+        try:
+            response = httpx.post("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", headers={"Authorization": "Bearer " + os.environ["GEMINI_API_KEY"]}, json={"model": "gemini-2.5-flash", "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 64}, timeout=8)
+            response.raise_for_status()
+            results.insert(0, ("Gemini Flash", "OK" if response.json().get("choices") else "réponse vide"))
+        except httpx.HTTPStatusError as exc:
+            results.insert(0, ("Gemini Flash", "HTTP " + str(exc.response.status_code)))
+        except Exception as exc:
+            results.insert(0, ("Gemini Flash", type(exc).__name__))
     return any(state == "OK" for _, state in results), " · ".join(name + ": " + state for name, state in results)
 
 
