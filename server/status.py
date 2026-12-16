@@ -96,8 +96,8 @@ def _models():
     if not names:
         return False, "MODELS manquante"
     def probe(name):
-        m = gateway.registry()[name]
-        if not m.get("local") and (m.get("free") is not True or not m.get("id", "").endswith(":free")):
+        m = {"id": "openrouter/free", "free": True} if name == "Free Auto" else gateway.registry()[name]
+        if not m.get("local") and (m.get("free") is not True or not (m.get("id", "").endswith(":free") or m.get("id") == "openrouter/free")):
             return name, "non autorisé"
         try:
             url, key = gateway.endpoint(m)
@@ -116,7 +116,7 @@ def _models():
         except Exception as exc:
             return name, type(exc).__name__
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(probe, names[:6]))
+        results = list(pool.map(probe, ["Free Auto", *names[:6]]))
     return any(state == "OK" for _, state in results), " · ".join(name + ": " + state for name, state in results)
 
 
