@@ -3,6 +3,7 @@
 import difflib
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
@@ -146,18 +147,10 @@ def local_answer(j, files):
 
 
 def assist(j, cfg, files, signals, ask, automatic=False):
-    name = j["model"]
-    m = gateway.registry().get(name, {})
-    if (
-        not gateway.allowed(cfg, name)
-        or m.get("local")
-        or m.get("free") is not True
-        or not re.fullmatch(r"[a-zA-Z0-9._/-]+:free", m.get("id", ""))
-    ):
-        return None
-    url, key = gateway.endpoint(m)
-    if url.rstrip("/") != "https://openrouter.ai/api/v1":
-        return None
+    name = "Gemini Flash"
+    m = {"id": "gemini-2.5-flash", "context_bytes": 16000}
+    url = "https://generativelanguage.googleapis.com/v1beta/openai"
+    key = os.environ["GEMINI_API_KEY"]
     # Never infer permission to disclose source from repository access.
     public = {}
     for path, body in files.items():
@@ -203,7 +196,7 @@ def assist(j, cfg, files, signals, ask, automatic=False):
         )
     )
     with store.action(
-        j["id"], "model", ("Free Auto" if automatic else name) + " · gratuit", str(len(public)) + " fichiers autorisés"
+        j["id"], "model", name + " · Gemini", str(len(public)) + " fichiers autorisés"
     ) as proof:
         data = (
             httpx.post(
@@ -211,12 +204,8 @@ def assist(j, cfg, files, signals, ask, automatic=False):
                 headers={"Authorization": "Bearer " + key},
                 timeout=18,
                 json={
-                    "model": "openrouter/free" if automatic else m["id"],
+                    "model": m["id"],
                     "max_tokens": 700 if ask else 1800,
-                    "provider": {
-                        "data_collection": "deny",
-                        "max_price": {"prompt": 0, "completion": 0, "request": 0},
-                    },
                     "messages": [
                         {"role": "system", "content": system},
                         {"role": "user", "content": payload},
@@ -254,7 +243,7 @@ def assist(j, cfg, files, signals, ask, automatic=False):
             patch = ""
         answer = answer[:3500]
         j["tokens"] = int((data.get("usage") or {}).get("total_tokens", 0))
-        j["provider"] = data.get("model", name) if automatic else name
+        j["provider"] = name
         proof["proof"] = str(j["tokens"]) + " tokens"
         if patch:
             j["diff"] = patch
@@ -291,17 +280,7 @@ def run(i):
         )
         response = None if ask else local_answer(j, files)
         failure = "Aucun modèle gratuit compatible n’est configuré."
-        candidates = list(dict.fromkeys([j["model"], *cfg.get("fallback", []), *cfg.get("models", [])]))
-        candidates = [
-            name for name in candidates
-            if gateway.allowed(cfg, name)
-            and gateway.registry().get(name, {}).get("free") is True
-            and not gateway.registry().get(name, {}).get("local")
-        ][:3]
-        attempts = [(name, False) for name in candidates]
-        if candidates:
-            attempts.insert(0, (candidates[0], True))
-        for name, automatic in attempts:
+        for name, automatic in [("Gemini Flash", False)]:
             if response or store.get(i)["state"] != "analyzing":
                 break
             attempt = dict(j, model=name)
@@ -315,9 +294,9 @@ def run(i):
                 status = exc.response.status_code
                 failure = {
                     429: "Quota du modèle gratuit atteint. Réessaie dans quelques minutes.",
-                    401: "Clé OpenRouter refusée. Vérifie LITELLM_KEY.",
-                    403: "Accès au modèle refusé par OpenRouter.",
-                    404: "Aucun fournisseur disponible pour ce modèle avec les règles de confidentialité actuelles.",
+                    401: "Clé Gemini refusée. Vérifie GEMINI_API_KEY.",
+                    403: "Accès au modèle refusé par Gemini.",
+                    404: "Modèle Gemini indisponible pour cette clé API.",
                 }.get(status, f"Le fournisseur a renvoyé une erreur HTTP {status}.")
                 store.event(i, failure)
                 if status == 401:
