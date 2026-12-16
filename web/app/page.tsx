@@ -91,6 +91,18 @@ function Answer({ value }: { value: string }) {
     if(line.startsWith("```")){
       const code:string[]=[]; const lang=line.slice(3).trim();
       while(++i<lines.length && !lines[i].startsWith("```")) code.push(lines[i]);
+      if(lang==="flow" && code.length>0 && code.length<=20){
+        nodes.push(<figure className="answerFlow" key={key} aria-label="Architecture">{code.filter(x=>x.trim()).map((step,n)=><Fragment key={n}>{n>0&&<span aria-hidden="true">↓</span>}<div>{inline(step.trim())}</div></Fragment>)}</figure>);continue;
+      }
+      if(lang==="chart"){
+        try{
+          const data:unknown=JSON.parse(code.join("\n"));
+          if(Array.isArray(data)&&data.length>0&&data.length<=20&&data.every(x=>x&&typeof x.label==="string"&&typeof x.value==="number"&&Number.isFinite(x.value)&&x.value>=0)){
+            const max=Math.max(1,...data.map(x=>x.value));
+            nodes.push(<figure className="answerChart" key={key} aria-label="Graphique à barres">{data.map((x,n)=><div key={n} title={x.label+": "+x.value}><span>{x.label}</span><div className="chartTrack"><div style={{width:(100*x.value/max)+"%"}}/></div><strong>{x.value}</strong></div>)}</figure>);continue;
+          }
+        }catch{/* Invalid chart remains readable as code. */}
+      }
       nodes.push(<div className="answerCode" key={key}><div><small>{lang || "Code"}</small><button onClick={()=>navigator.clipboard.writeText(code.join("\n")).catch(()=>{})}>Copier</button></div><pre><code>{code.join("\n")}</code></pre></div>);continue;
     }
     if(line.includes("|") && i+1<lines.length && separator(lines[i+1])){
