@@ -76,20 +76,37 @@ function supabase(url?: string, key?: string) {
 }
 // Render model text as React nodes, never as executable HTML.
 function Answer({ value }: { value: string }) {
-  const inline = (line: string) => line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) =>
+  const [checked, setChecked] = useState<Record<string, boolean>>({});
+  const inline = (line: string) => line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part,i) =>
     part.startsWith("**") && part.endsWith("**") ? <strong key={i}>{part.slice(2,-2)}</strong> :
     part.startsWith("`") && part.endsWith("`") ? <code key={i}>{part.slice(1,-1)}</code> : part);
-  return <div className="answerText">{value.split(/(```[\s\S]*?```)/g).map((block, i) => {
-    if (block.startsWith("```")) return <pre key={i}><code>{block.slice(3,-3).replace(/^[\w+-]*\n/, "")}</code></pre>;
-    return <Fragment key={i}>{block.split("\n").filter(line => line.trim()).map((line, n) => {
-      const heading = line.match(/^#{1,6}\s+(.+)/);
-      const bullet = line.match(/^\s*[-*]\s+(.+)/);
-      const numbered = line.match(/^\s*(\d+)\.\s+(.+)/);
-      if (heading) return <h3 key={n}>{inline(heading[1])}</h3>;
-      if (bullet || numbered) return <div className="answerBullet" key={n}><span>{numbered ? numbered[1]+"." : "•"}</span><div>{inline((numbered || bullet)![numbered ? 2 : 1])}</div></div>;
-      return <p key={n}>{inline(line)}</p>;
-    })}</Fragment>;
-  })}</div>;
+  const cells = (line:string) => line.trim().replace(/^\||\|$/g,"").split("|").map(c=>c.trim());
+  const separator = (line:string) => /^\s*\|?[\s:|-]+\|?\s*$/.test(line) && line.includes("---");
+  const nodes: React.ReactNode[] = [];
+  const lines = value.split("\n");
+  const tasks = lines.map((line,i)=>({line,i})).filter(({line})=>/^\s*[-*]\s+\[[ xX]\]/.test(line));
+  for(let i=0;i<lines.length;i++){
+    const line=lines[i], key=i;
+    if(!line.trim()) continue;
+    if(line.startsWith("```")){
+      const code:string[]=[]; const lang=line.slice(3).trim();
+      while(++i<lines.length && !lines[i].startsWith("```")) code.push(lines[i]);
+      nodes.push(<div className="answerCode" key={key}><div><small>{lang || "Code"}</small><button onClick={()=>navigator.clipboard.writeText(code.join("\n")).catch(()=>{})}>Copier</button></div><pre><code>{code.join("\n")}</code></pre></div>);continue;
+    }
+    if(line.includes("|") && i+1<lines.length && separator(lines[i+1])){
+      const headers=cells(line), rows:string[][]=[]; i++;
+      while(i+1<lines.length && lines[i+1].trim().includes("|")) rows.push(cells(lines[++i]));
+      nodes.push(<div className="answerTable" key={key}><table><thead><tr>{headers.map((h,n)=><th key={n}>{inline(h)}</th>)}</tr></thead><tbody>{rows.map((row,n)=><tr key={n}>{headers.map((_,c)=><td key={c}>{inline(row[c]||"")}</td>)}</tr>)}</tbody></table></div>);continue;
+    }
+    const task=line.match(/^\s*[-*]\s+\[([ xX])\]\s+(.+)/);
+    if(task){ const id=String(key);nodes.push(<label className="answerTask" key={key}><input type="checkbox" checked={checked[id] ?? task[1].toLowerCase()==="x"} onChange={e=>setChecked(old=>({...old,[id]:e.target.checked}))}/><span>{inline(task[2])}</span></label>);continue; }
+    const h=line.match(/^#{1,6}\s+(.+)/), bullet=line.match(/^\s*[-*]\s+(.+)/), num=line.match(/^\s*(\d+)\.\s+(.+)/);
+    if(h) nodes.push(<h3 key={key}>{inline(h[1])}</h3>);
+    else if(bullet||num) nodes.push(<div className="answerBullet" key={key}><span>{num?num[1]+".":"•"}</span><div>{inline(num?num[2]:bullet![1])}</div></div>);
+    else nodes.push(<p key={key}>{inline(line)}</p>);
+  }
+  const done=tasks.filter(({line,i})=>checked[String(i)] ?? /^\s*[-*]\s+\[[xX]\]/.test(line)).length;
+  return <div className="answerText">{nodes}{tasks.length>0&&<div className="answerProgress"><small>Checklist personnelle · {done}/{tasks.length}</small><progress value={done} max={tasks.length}/></div>}</div>;
 }
 const tabs = [
   ["Graphe", Network],
