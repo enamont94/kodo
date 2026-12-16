@@ -2,11 +2,10 @@
 
 import os
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
-from . import gateway, store
+from . import store
 
 
 def supabase():
@@ -89,45 +88,30 @@ def _projects():
 
 
 def _models():
+    from .direct import gemini_models
+    key = os.getenv("GEMINI_API_KEY")
+    if not key:
+        return False, "GEMINI_API_KEY manquante"
     try:
-        names = list(gateway.registry())
-    except ValueError:
-        return False, "MODELS n’est pas un JSON valide"
-    if not names:
-        return False, "MODELS manquante"
-    def probe(name):
-        m = {"id": "openrouter/free", "free": True} if name == "Free Auto" else gateway.registry()[name]
-        if not m.get("local") and (m.get("free") is not True or not (m.get("id", "").endswith(":free") or m.get("id") == "openrouter/free")):
-            return name, "non autorisé"
-        try:
-            url, key = gateway.endpoint(m)
-            body = {"model": m["id"], "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 16}
-            if not m.get("local"):
-                if url.rstrip("/") != "https://openrouter.ai/api/v1":
-                    return name, "endpoint non autorisé"
-                body["provider"] = {"data_collection": "deny", "max_price": {"prompt": 0, "completion": 0, "request": 0}}
-            response = httpx.post(url.rstrip("/") + "/chat/completions", headers={"Authorization": "Bearer " + key}, json=body, timeout=6)
-            response.raise_for_status()
-            return name, "OK" if response.json().get("choices") else "réponse vide"
-        except httpx.HTTPStatusError as exc:
-            return name, "HTTP " + str(exc.response.status_code) + (" · quota ou saturation" if exc.response.status_code == 429 else " · modèle ou route compatible indisponible" if exc.response.status_code == 404 else "")
-        except KeyError:
-            return name, "configuration manquante"
-        except Exception as exc:
-            return name, type(exc).__name__
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(probe, ["Free Auto", *names[:6]]))
-    if os.getenv("GEMINI_API_KEY"):
-        try:
-            response = httpx.post("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", headers={"Authorization": "Bearer " + os.environ["GEMINI_API_KEY"]}, json={"model": "gemini-2.5-flash", "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 64}, timeout=8)
-            response.raise_for_status()
-            results.insert(0, ("Gemini Flash", "OK" if response.json().get("choices") else "réponse vide"))
-        except httpx.HTTPStatusError as exc:
-            results.insert(0, ("Gemini Flash", "HTTP " + str(exc.response.status_code)))
-        except Exception as exc:
-            results.insert(0, ("Gemini Flash", type(exc).__name__))
-    return any(state == "OK" for _, state in results), " · ".join(name + ": " + state for name, state in results)
-
+        names = gemini_models(key)
+        failures = []
+        for name in names[:4]:
+            response = httpx.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/" + name + ":generateContent",
+                headers={"x-goog-api-key": key},
+                json={"contents": [{"parts": [{"text": "Reply OK"}]}], "generationConfig": {"maxOutputTokens": 256}},
+                timeout=6,
+            )
+            if response.is_success and any(p.get("text", "").strip() for c in response.json().get("candidates", []) for p in c.get("content", {}).get("parts", []) if not p.get("thought")):
+                return True, name + " · réponse vérifiée"
+            failures.append(name + " · HTTP " + str(response.status_code) if not response.is_success else name + " · réponse vide")
+            if response.status_code in (400, 401, 403):
+                break
+        return False, " ; ".join(failures)
+    except httpx.HTTPStatusError as exc:
+        return False, "Catalogue Gemini · HTTP " + str(exc.response.status_code)
+    except Exception as exc:
+        return False, "Gemini · " + type(exc).__name__
 
 
 def report():
