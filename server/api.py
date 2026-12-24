@@ -551,6 +551,8 @@ def tick(tasks: BackgroundTasks, authorization: str = Header("")):
     given = authorization.removeprefix("Bearer ").encode()
     if not any(k and hmac.compare_digest(k.encode(), given) for k in keys):
         raise HTTPException(401)
+    scheduled = hmac.compare_digest(keys[0].encode(), given) and bool(keys[0])
+    logging.info("Wake-up: %s", "schedule" if scheduled else "slice")
     background(tasks)
     return {"ok": True}
 
