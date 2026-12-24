@@ -128,13 +128,18 @@ def run(i, executes=False, slice_seconds=0):
     return True
 
 
+def mine():
+    """Ready missions this process may run without a container."""
+    return [i for i in store.ready() if (j := store.get(i)) and not store.elsewhere(j)]
+
+
 def pump(executes=False, slice_seconds=0):
     """Run every mission that is ready, within one time slice."""
     end = time.monotonic() + slice_seconds if slice_seconds else None
     tried = set()
     store.housekeeping()
     while not end or time.monotonic() < end - 120:
-        i = next((x for x in store.ready() if x not in tried), None)
+        i = next((x for x in mine() if x not in tried), None)
         if not i:
             return
         tried.add(i)

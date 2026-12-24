@@ -22,6 +22,9 @@ PRIVATE = re.compile(
     r"(?i)(?:^|/)(?:\.env(?!\.(?:example|sample|template)$)[^/]*|\.npmrc|\.netrc|\.pypirc|id_(?:rsa|ed25519|ecdsa)[^/]*"
     r"|[^/]*\.(?:pem|key|p12|pfx|jks|keystore)|\.aws/.*|\.ssh/.*|service[-_]?account[^/]*\.json)$"
 )
+MAIN = re.compile(
+    r"(?i)^(?:[^/]+/)?(?:readme(?:\.md)?|package\.json|pyproject\.toml|requirements\.txt|(?:docker-)?compose\.ya?ml|go\.mod|cargo\.toml|agents\.md|claude\.md)$"
+)
 LOCKED = re.compile(r"(?i)^(?:\.git|\.github/(?:workflows|actions))(?:/|$)")
 
 
@@ -152,6 +155,21 @@ class Workspace:
             + (f"\n… {more} autres fichiers, précisez le motif" if more > 0 else "")
             or "Aucun fichier"
         )
+
+    def overview(self, budget=24000):
+        """Paths and main files, given with the request to save exploration turns."""
+        paths = self.paths()
+        out = ["Files:\n" + self.list(limit=250)]
+        for path in sorted((p for p in paths if MAIN.search(p)), key=lambda p: (p.count("/"), p))[:10]:  # fmt: skip
+            try:
+                body = self.read(path, 1, 120)[:4000]
+            except ValueError:
+                continue
+            budget -= len(body)
+            if budget < 0:
+                break
+            out.append(f"--- {path} (beginning)\n{body}")
+        return "\n\n".join(out)
 
     def read(self, path, start=1, end=None):
         path = check(path)

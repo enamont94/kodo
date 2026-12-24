@@ -21,6 +21,8 @@
 - GitHub Actions n’est utilisé que si `KODO_ALLOW_ACTIONS=1`.
 
 ### Corrigé
+- Une question démarre aussitôt sur Vercel, au lieu d’attendre un worker. Kodo joint les fichiers principaux à la demande, pour réduire les allers-retours avec Gemini.
+- Ouvrir le studio ne fait plus passer une modification sur Vercel, sans tests, pendant que le worker GitHub Actions démarre.
 - Reprendre ou relancer une ancienne mission demande l’autorisation Gemini manquante au lieu d’échouer.
 - Le code du dépôt n’était jamais transmis au modèle, et aucune publication n’était possible depuis la production.
 - L’API pouvait écraser les données écrites par le worker.

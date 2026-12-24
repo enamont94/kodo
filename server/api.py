@@ -67,23 +67,29 @@ def outage(_, e):
 def launch(i=None):
     """Make sure something runs the ready missions. Returns a joinable thread or None.
 
-    A Docker worker or GitHub Actions takes precedence. Without them the API process
-    runs the agent itself, in slices bounded by the function limit; the thread is
-    joined after the response so that closing the browser does not stop it.
+    A Docker worker takes precedence, then GitHub Actions for work that may run
+    commands. The API process does the rest itself, in slices bounded by the function
+    limit; the thread is joined after the response, so closing the browser does not
+    stop it.
     """
     if store.demo() or store.persistent():
         return None
-    if store.actions_enabled() and i:
-        j = store.get(i)
-        if time.time() - j["_updated"] < 120 and store.dispatch(i):
-            return None
+    if i and store.elsewhere(store.get(i)) and store.dispatch(i):
+        return None
     seconds = int(os.getenv("KODO_SLICE", "280"))
     if not store.queue().set("kodo:drive:" + (i or "all"), 1, nx=True, ex=10):
         return None
 
     def work():
+        if not i and store.actions_enabled():
+            # A resumed or interrupted mission needs a new Actions run.
+            lost = next(
+                (x for x in store.ready() if store.elsewhere(store.get(x))), None
+            )
+            if lost:
+                store.dispatch(lost)
         worker.pump(slice_seconds=seconds)
-        if store.ready():
+        if worker.mine():
             poke()
 
     t = threading.Thread(target=work, daemon=True)

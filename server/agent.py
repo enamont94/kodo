@@ -30,7 +30,7 @@ Rules
 - Explore before you conclude: list, search and read the relevant files, then act. Never invent a file, an API, a result or an action you did not perform.
 - Greetings and general questions need no tool. For a question, answer from the files you read and cite their paths. Do not modify anything unless the user asks for a change.
 - For a change: when it takes several steps, call set_plan first and keep it updated. Make minimal, complete edits that follow the existing conventions, including the tests and documentation that must change. Read a file before editing it.
-- You may request several independent tool calls in the same turn.
+- Each turn makes the user wait. Request every file and search you need together, in one turn, rather than one after the other. The overview given with the request already contains the main files: do not read them again.
 - When the work is done, reply with a short summary without any tool call: what changed, why, and what the user must check. If the request is ambiguous in a way that changes the result, ask one precise question instead.
 - Edits stay in a draft. The user reviews the diff; only then does Kodo open a pull request. Never claim that something was committed, pushed or deployed.
 {runtime}
@@ -253,6 +253,12 @@ class Mission:
                     + gateway.redact(json.dumps(facts, ensure_ascii=False))
                     + "\n</services>"
                 )
+        if len(j["prompt"].split()) > 3:  # not for a greeting
+            text += (
+                "\n\n<repository untrusted>\n"
+                + gateway.redact(self.workspace().overview())
+                + "\n</repository>"
+            )
         self.contents.append({"role": "user", "parts": [{"text": text}]})
 
     def tools(self):

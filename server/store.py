@@ -184,6 +184,20 @@ def actions_enabled():
     )
 
 
+def elsewhere(j):
+    """Must this mission wait for the Actions worker? Questions and publications run
+    no command: they start at once in the API process. Without news from Actions the
+    others end up there too, and say that nothing was tested."""
+    if not actions_enabled() or j.get("ask"):
+        return False
+    if j["state"] in ("approved", "publishing", "merge_requested", "merging"):
+        return False
+    q = queue()
+    if q.get("kodo:actions-down"):
+        return False
+    return bool(q.get("kodo:executes")) or time.time() - j["_updated"] < 300
+
+
 def dispatch(i):
     """Ask GitHub Actions for a worker, at most once a minute. False when refused."""
     try:
@@ -196,6 +210,7 @@ def dispatch(i):
         from . import scm
 
         event(i, "GitHub Actions indisponible · " + scm.explain(e))
+        queue().set("kodo:actions-down", 1, ex=300)
         return False
     trace(
         i,

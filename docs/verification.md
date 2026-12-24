@@ -7,7 +7,7 @@ Trois niveaux à ne pas confondre : **réel** (service tiers contacté), **inté
 | Lecture d’un dépôt : branches, arbre, fichiers, archive | réel | réussi sur `enamont94/kodo` |
 | Prévisualisation Vercel : build, santé, PostgreSQL, Redis, GitHub App, catalogue Gemini | réel | réussi |
 | Production : réveil planifié authentifié, écran de connexion au format iPhone (Chromium) | réel | réussi |
-| Moteur, reprise, quota, publication, conflits, retour arrière, isolation des comptes | intégration | 231 tests réussis, dont les régressions des deux audits |
+| Moteur, reprise, quota, publication, conflits, retour arrière, isolation des comptes | intégration | 238 tests réussis, dont les régressions des deux audits |
 | Conteneur : tests réels, correction, réseau coupé, arrêt, nettoyage | intégration | réussi |
 | Interface mobile et ordinateur, Chromium, Firefox et WebKit | simulé | 75 tests réussis dans la CI |
 | Worker GitHub Actions : identité signée, PostgreSQL et Redis de production | réel | run 51649810314 réussi, sans mission à traiter |

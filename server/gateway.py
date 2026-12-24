@@ -343,6 +343,9 @@ def generate(j, system, contents, tools, guard, on_text=lambda t: None):
             else _portable(contents),
             "generationConfig": {"maxOutputTokens": 32768, "temperature": 0.2},
         }
+        if j.get("ask") and float(re.search(r"\d+(?:\.\d+)?", model)[0]) >= 3:
+            # Reading and explaining needs little reasoning: answer sooner.
+            body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "LOW"}
         if tools:
             body["tools"] = [{"functionDeclarations": tools}]
         for attempt in range(4):
@@ -360,6 +363,8 @@ def generate(j, system, contents, tools, guard, on_text=lambda t: None):
                     error = {}
                 failures.append(f"{model} · HTTP {code}")
                 store.event(j["id"], f"Gemini · {model} · HTTP {code}")
+                if code == 400 and body["generationConfig"].pop("thinkingConfig", None):
+                    continue  # a model without this setting
                 if code in (400, 401, 403):
                     raise RuntimeError(
                         "Clé Gemini refusée. Vérifiez GEMINI_API_KEY."

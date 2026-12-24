@@ -48,9 +48,9 @@ def test_question_reads_real_files_and_changes_nothing(client, fake):
     sent = json.dumps(fake.requests[1][1])
     assert "return a - b" in sent and "diff" not in j
     assert [s["kind"] for s in j["steps"]][2:] == [
+        "repository",
         "model",
         "read",
-        "repository",
         "model",
         "status",
     ]
