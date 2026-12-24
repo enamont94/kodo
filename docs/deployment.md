@@ -21,7 +21,7 @@ Vercel ne lance aucune commande. Choisir l’une des deux options.
 
 Sans serveur. Exige que la facturation du compte GitHub ne soit pas bloquée.
 
-1. Secrets Actions du dépôt : `DATABASE_URL`, `REDIS_URL`, `GEMINI_API_KEY`, `KODO_APP_PRIVATE_KEY`, et `KODO_VAULT_KEY` si Vercel la définit.
+1. Aucun secret à créer dans GitHub. Le worker s’identifie auprès de Kodo avec un jeton signé par GitHub (OIDC), et `KODO_BROKER` dans `kodo-worker.yml` donne l’adresse de l’API. Dans un autre dépôt, adapter cette adresse et la condition `if`.
 2. Variables Vercel : `KODO_RUNNER=github`, `KODO_ALLOW_ACTIONS=1`, `KODO_RUNNER_REPO`, `KODO_RUNNER_INSTALLATION`.
 3. Redéployer, puis lancer une mission : le graphe montre l’identifiant du run.
 

@@ -10,4 +10,8 @@
 - **Réveil interne** : `/tick` et `/cron` exigent un secret comparé en temps constant.
 - **Connexions personnelles** : chiffrées (Fernet) et révocables.
 
+- **Worker GitHub Actions** : aucun secret n’est stocké dans GitHub. Kodo n’accepte qu’un jeton OIDC signé par GitHub, émis pour `kodo-worker.yml` sur `main` de ce dépôt. Il transmet alors, en mémoire, l’accès à PostgreSQL, Redis et Gemini. La clé de la GitHub App reste sur le serveur : le worker reçoit des jetons d’une heure, limités à un dépôt. Conséquence : quiconque peut pousser sur `main` peut obtenir ces accès.
+- **Journaux publics** : sur GitHub Actions, une erreur n’affiche que son type et sa ligne, jamais son message.
+- **Chaîne d’approvisionnement** : actions épinglées par empreinte, dépendances du worker verrouillées avec leurs empreintes (`infra/worker.lock`), analyse CodeQL et mises à jour Dependabot.
+
 Signaler une faille en privé au propriétaire du dépôt.

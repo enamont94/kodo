@@ -9,7 +9,7 @@ from urllib.parse import quote
 import httpx
 import jwt
 
-from . import gateway, store
+from . import broker, gateway, store
 
 
 def root():
@@ -45,8 +45,10 @@ def git(path, *args):
 
 
 def has_key():
-    return bool(os.getenv("GITHUB_APP_ID")) and bool(
-        os.getenv("GITHUB_PRIVATE_KEY") or os.getenv("GITHUB_KEY_FILE")
+    return (
+        broker.active()
+        or bool(os.getenv("GITHUB_APP_ID"))
+        and bool(os.getenv("GITHUB_PRIVATE_KEY") or os.getenv("GITHUB_KEY_FILE"))
     )
 
 
@@ -79,6 +81,10 @@ def token(inst, perms, repos=None):
     hit = _tokens.get(key)
     if hit and time.time() - hit[0] < 2400:
         return hit[1]
+    if broker.active():
+        value = broker.token(inst, perms, repos)
+        _tokens[key] = (time.time(), value)
+        return value
     body = {"permissions": perms}
     if repos:
         body["repositories"] = repos

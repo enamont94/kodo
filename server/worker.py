@@ -6,12 +6,14 @@ import signal
 import sys
 import threading
 import time
+import traceback
+from pathlib import Path
 
 import httpx
 import psycopg
 import redis
 
-from . import demo, gateway, sandbox, scm, store
+from . import broker, demo, gateway, sandbox, scm, store
 from .agent import Mission, Yield
 
 RESUMES = 5
@@ -157,9 +159,37 @@ def loop(executes, idle=None):
         time.sleep(0.5)
 
 
+class Discreet(logging.Formatter):
+    """Actions logs of a public repository are public: an error keeps its type and
+    place, never its message, which may quote a private repository."""
+
+    def formatException(self, info):
+        last = traceback.extract_tb(info[2])[-1:] if info[2] else []
+        return info[0].__name__ + "".join(f" · {Path(f.filename).name}:{f.lineno}" for f in last)  # fmt: skip
+
+
+def quiet():
+    handler = logging.StreamHandler()
+    handler.setFormatter(Discreet("%(levelname)s %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+    # Libraries log URLs, which name repositories.
+    for name in ("httpx", "httpcore", "psycopg", "psycopg.pool", "urllib3"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
+
+    def crash(kind, error, tb):
+        logging.critical("Worker stopped", exc_info=(kind, error, tb))
+
+    sys.excepthook = crash
+    threading.excepthook = lambda a: crash(a.exc_type, a.exc_value, a.exc_traceback)
+
+
 def main():
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    if os.getenv("GITHUB_ACTIONS"):
+        quiet()
+    if broker.active():
+        broker.login()
     store.init()
     drain = "--drain" in sys.argv
     executes = not store.demo() and sandbox.available()

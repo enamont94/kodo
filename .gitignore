@@ -2,6 +2,8 @@
 !.env.example
 .kodo/
 *.pem
+*.key
+*.p12
 __pycache__/
 .venv/
 .pytest_cache/

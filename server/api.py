@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import gateway, hub, mobile, scm, status, store, worker, workspace
+from . import broker, gateway, hub, mobile, scm, status, store, worker, workspace
 
 
 @asynccontextmanager
@@ -610,6 +610,36 @@ def tick(tasks: BackgroundTasks, authorization: str = Header("")):
     logging.info("Wake-up: %s", "schedule" if scheduled else "slice")
     background(tasks)
     return {"ok": True}
+
+
+def runner(authorization: str = Header("")):
+    """Only a run of the worker workflow, proven by GitHub's signature."""
+    if not store.actions_enabled():
+        raise HTTPException(404)
+    try:
+        broker.verify(authorization)
+    except broker.Refused:
+        raise HTTPException(401) from None
+
+
+class Grant(BaseModel):
+    installation: int
+    permissions: dict[str, str]
+    repositories: list[str] | None = Field(default=None, max_length=1)
+
+
+@app.post("/worker/session", dependencies=[Depends(runner)])
+def worker_session():
+    logging.info("Worker session opened")
+    return broker.session()
+
+
+@app.post("/worker/token", dependencies=[Depends(runner)])
+def worker_token(g: Grant):
+    try:
+        return {"token": broker.grant(g.installation, g.permissions, g.repositories)}
+    except broker.Refused:
+        raise HTTPException(403) from None
 
 
 @app.post("/push")

@@ -627,7 +627,10 @@ test("[API simulée] ordinateur : Entrée envoie, aucune erreur CSP", async ({
   );
   await page.waitForTimeout(500); // let the worker start
   // The sandboxed preview blocks its script: that report is expected.
-  expect(problems.filter((p) => !/srcdoc|sandbox/i.test(p))).toEqual([]);
+  // WebKit reports the viewport key it does not know, then ignores it as intended.
+  expect(
+    problems.filter((p) => !/srcdoc|sandbox|"interactive-widget"/i.test(p)),
+  ).toEqual([]);
 });
 
 test.describe("petit téléphone", () => {
