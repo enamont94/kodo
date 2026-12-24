@@ -36,13 +36,14 @@ if [ ! -s "$CONF/worker.env" ]; then
   read -rsp "DATABASE_URL (pooler Supabase, & encodé en %26) : " DATABASE_URL; echo
   read -rsp "REDIS_URL (rediss://...) : " REDIS_URL; echo
   read -rsp "GEMINI_API_KEY (Google AI Studio, projet sans facturation) : " GEMINI_API_KEY; echo
+  read -rsp "KODO_VAULT_KEY (même valeur que sur Vercel, vide si absente) : " KODO_VAULT_KEY; echo
   umask 077
   cat > "$CONF/worker.env" <<ENV
 DATABASE_URL=$DATABASE_URL
 REDIS_URL=$REDIS_URL
 GEMINI_API_KEY=$GEMINI_API_KEY
 GITHUB_APP_ID=$APP_ID
-FREE_ONLY=true
+KODO_VAULT_KEY=$KODO_VAULT_KEY
 ENV
   echo "Configuration écrite dans $CONF/worker.env (les projets viennent de kodo.json)."
 fi

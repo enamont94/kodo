@@ -49,16 +49,20 @@ function Phase({ job, now, lost }: { job: Job; now: number; lost: boolean }) {
   );
 }
 function Paused({ job }: { job: Job }) {
-  const quota = autoResumes(job);
+  const automatic = autoResumes(job);
   return (
     <div className="notice wait" role="status">
       <Hourglass aria-hidden="true" />
       <div>
         <strong>
-          {quota ? "Quota Gemini gratuit épuisé" : "Mission en pause"}
+          {!automatic
+            ? "Mission en pause"
+            : job.wait_reason === "service"
+              ? "Service momentanément indisponible"
+              : "Quota Gemini gratuit épuisé"}
         </strong>
         <p>
-          {quota
+          {automatic
             ? "Rien n’est perdu. Reprise automatique" +
               (job.resume_at ? " " + moment(job.resume_at) : "") +
               ", même si Kodo est fermé."

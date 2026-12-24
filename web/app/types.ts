@@ -169,7 +169,8 @@ const running = new Set([
 export const active = (state = "") => running.has(state);
 /** Paused by the server itself: it will restart without the user. */
 export const autoResumes = (job?: Job) =>
-  job?.state === "paused" && job.wait_reason === "quota";
+  job?.state === "paused" &&
+  (job.wait_reason === "quota" || job.wait_reason === "service");
 export type Tone = "run" | "wait" | "ok" | "bad" | "off";
 export function tone(state: string): Tone {
   if (active(state)) return "run";

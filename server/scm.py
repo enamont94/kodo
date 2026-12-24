@@ -378,7 +378,10 @@ def body(j):
     }.get(tests.get("status"), "Tests non exécutés par Kodo")
     detail = tests.get("detail", "")[-1500:].replace("```", "~~~")
     return (
-        gateway.redact(j.get("answer") or "")[:6000]
+        # Model text must not close an issue or notify anyone.
+        re.sub(
+            r"([@#])(?=\w)", "\\1\u200b", gateway.redact(j.get("answer") or "")[:6000]
+        )
         + "\n\n**"
         + state
         + "**"
@@ -395,6 +398,11 @@ def conflicts(j, cfg, paths):
     if now == origin:
         return []
     diff = call(j["repo"], cfg, "GET", f"/compare/{origin}...{now}")
+    if len(diff.get("files", [])) >= 300:  # GitHub lists 300 files at most
+        return sorted(
+            p for p in paths
+            if content(j["repo"], cfg, origin, p) != content(j["repo"], cfg, now, p)
+        )  # fmt: skip
     moved = {f["filename"] for f in diff.get("files", [])}
     moved |= {f.get("previous_filename") for f in diff.get("files", [])}
     return sorted(moved & set(paths))
@@ -501,7 +509,10 @@ def ci(repo, cfg, sha):
         return "failure", "Échec : " + ", ".join(bad[:4])
     if waiting:
         return "pending", "En cours : " + ", ".join(waiting[:4])
-    return "success", f"{len(runs)} contrôle(s) réussis"
+    good = [r for r in runs if r["conclusion"] == "success"]
+    if not good:
+        return "none", "Tous les contrôles ont été ignorés"
+    return "success", f"{len(good)} contrôle(s) réussis sur {len(runs)}"
 
 
 def refresh(j, cfg):

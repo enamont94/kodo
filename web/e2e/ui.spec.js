@@ -175,7 +175,8 @@ test("[API simulée] relecture : fichiers, tests non exécutés, diff, approbati
   ).toBeVisible();
   await expect(page.locator('.dl.add .ln[data-n="12"]')).toHaveCount(1);
   const area = page.locator(".diffScroll").first();
-  expect(await area.evaluate((n) => n.scrollWidth > n.clientWidth)).toBe(true);
+  // Approved from a phone: long lines wrap, nothing is hidden off screen.
+  expect(await area.evaluate((n) => n.scrollWidth <= n.clientWidth)).toBe(true);
   await fits(page);
   await shot(page, "mobile-light-diff");
   await page.getByLabel("Fermer le panneau").click();

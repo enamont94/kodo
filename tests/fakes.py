@@ -265,6 +265,9 @@ class Fake:
         turn = self.turns.pop(0)
         if callable(turn):
             turn = turn(body)
+        finish = "STOP"
+        if isinstance(turn, dict):
+            turn, finish = turn["parts"], turn["finish"]
         if isinstance(turn, tuple):
             status, error = turn
             return status, {"error": error}, "json"
@@ -277,7 +280,7 @@ class Fake:
             )
         ]
         chunks[-1]["usageMetadata"] = {"totalTokenCount": 100}
-        chunks[-1]["candidates"][0]["finishReason"] = "STOP"
+        chunks[-1]["candidates"][0]["finishReason"] = finish
         return (
             200,
             "".join(f"data: {json.dumps(c)}\r\n\r\n" for c in chunks).encode(),

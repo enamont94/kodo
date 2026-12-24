@@ -8,11 +8,18 @@ import threading
 import time
 
 import httpx
+import psycopg
+import redis
 
 from . import demo, gateway, sandbox, scm, store
 from .agent import Mission, Yield
 
 RESUMES = 5
+OUTAGE = (redis.RedisError, psycopg.OperationalError)
+
+
+# A refused publication or merge keeps the reviewed work.
+FALLBACK = {"publishing": "review", "merging": "pr_open"}
 
 
 def reason(e):
@@ -77,23 +84,41 @@ def run(i, executes=False, slice_seconds=0):
             store.event(i, str(e))
             j.update(wait_reason="quota", resume_at=e.resume_at)
             state = "paused"
+        except (*OUTAGE, httpx.TransportError) as e:
+            n = j["outages"] = j.get("outages", 0) + 1
+            state = (
+                "paused"
+                if entry == "running" and n <= 6
+                else FALLBACK.get(entry, "failed")
+            )
+            j["error"] = "Service momentanément indisponible · " + type(e).__name__
+            store.event(i, j["error"])
+            if state == "paused":
+                j.pop("error")
+                j.update(wait_reason="service", resume_at=int(time.time()) + 15 * 2**n)
         except Exception as e:
+            try:
+                lease.check()
+            except store.Pause:
+                pass
+            except (store.Lost, InterruptedError):
+                return True  # another worker owns the mission, or the user stopped it
             logging.exception("Mission failed")
+            if mission:
+                mission.unfinished()
             j["error"] = reason(e)
             store.event(i, j["error"])
-            # A refused publication or merge keeps the reviewed work.
-            state = {"publishing": "review", "merging": "pr_open"}.get(entry, "failed")
+            state = FALLBACK.get(entry, "failed")
         finally:
             if mission:
                 try:
                     mission.close()
                 except Exception:
                     logging.exception("Cleanup failed")
-        if not store.change(j, state) and state in ("paused", "queued"):
-            # Pause and end of slice may cross: settle on the user's decision.
-            now = store.get(i)
-            if now["state"] == "pausing":
-                store.change(now, "paused", data=False)
+        if not store.change(j, state, lease=lease):
+            # A pause arrived meanwhile: finished work wins, otherwise pause.
+            j["state"] = "pausing"
+            store.change(j, "paused" if state == "queued" else state, lease=lease)
     return True
 
 
@@ -114,11 +139,15 @@ def pump(executes=False, slice_seconds=0):
 def loop(executes, idle=None):
     last = time.monotonic()
     while idle is None or time.monotonic() - last < idle:
-        i = store.next_job()
-        if i and run(i, executes):
-            last = time.monotonic()
-        else:
-            time.sleep(0.5)
+        try:
+            if any(run(i, executes) for i in store.candidates()):
+                last = time.monotonic()
+                continue
+        except OUTAGE as e:
+            # The mission stays claimed; its lease expires and it is resumed.
+            logging.warning("Service injoignable : %s", type(e).__name__)
+            time.sleep(3)
+        time.sleep(0.5)
 
 
 def main():
@@ -140,7 +169,14 @@ def main():
     threading.Thread(target=alive, daemon=True).start()
     # The lease expires on its own; another worker resumes from the checkpoint.
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
-    loop(executes, idle=40 if drain else None)
+    crew = [
+        threading.Thread(target=loop, args=(executes, 40 if drain else None))
+        for _ in range(max(1, int(os.getenv("KODO_PARALLEL", "2"))))
+    ]
+    for t in crew:
+        t.start()
+    for t in crew:
+        t.join()
 
 
 if __name__ == "__main__":

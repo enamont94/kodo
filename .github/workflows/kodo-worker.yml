@@ -33,5 +33,5 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_PRIVATE_KEY: ${{ secrets.KODO_APP_PRIVATE_KEY }}
           GITHUB_APP_ID: "6221498"
-          FREE_ONLY: "true"
+          KODO_VAULT_KEY: ${{ secrets.KODO_VAULT_KEY }}
           KODO_HOME: ${{ runner.temp }}/kodo

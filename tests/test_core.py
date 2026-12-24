@@ -22,7 +22,7 @@ mission = dict(
 
 def test_flow(client):
     i = client.post("/jobs", json=mission).json()["id"]
-    worker.run(store.next_job())
+    worker.run(store.candidates()[0])
     j = client.get("/jobs/" + i).json()
     assert j["state"] == "pushed", j["events"]
     assert "+<h1>Salut</h1>" in j["diff"]
@@ -184,7 +184,7 @@ def test_encrypted_app_key(tmp_path, monkeypatch):
 
 def test_container_arguments():
     cmd = sandbox.run_args("kodo", "image", "none")
-    for flag in ("--read-only", "--cap-drop=ALL", "--pull=never", "--user=65534:65534",
+    for flag in ("--read-only", "--cap-drop=ALL", "--pull=never", "--user=65533:65533",
                  "--security-opt=no-new-privileges", "--memory=3g", "--pids-limit=512"):  # fmt: skip
         assert flag in cmd
     assert cmd[cmd.index("--network") + 1] == "none"

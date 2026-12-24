@@ -1,12 +1,16 @@
+import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import os
 import threading
 import time
 from contextlib import asynccontextmanager
 
 import httpx
+import psycopg
+import redis
 from fastapi import (
     BackgroundTasks,
     Body,
@@ -20,6 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from . import gateway, hub, mobile, scm, status, store, worker, workspace
 
@@ -48,6 +53,15 @@ def upstream(_, e):
 @app.exception_handler(httpx.TransportError)
 def unreachable(_, e):
     return JSONResponse({"detail": "Service distant injoignable"}, 502)
+
+
+@app.exception_handler(redis.RedisError)
+@app.exception_handler(psycopg.OperationalError)
+def outage(_, e):
+    logging.warning("Outage: %s", type(e).__name__)
+    return JSONResponse(
+        {"detail": "Service momentanément indisponible. Réessayez."}, 503
+    )
 
 
 def launch(i=None):
@@ -303,11 +317,10 @@ def create(m: Mission, tasks: BackgroundTasks, user=Depends(auth)):
 
 def continue_from(prev, data):
     """A follow-up keeps working on the same draft or the same pull request."""
-    if prev["state"] == "review" and prev.get("base"):
-        data.update(
-            {k: prev[k] for k in ("base", "origin") if k in prev},
-            seed=(store.checkpoint(prev["id"]) or {}).get("changes", {}),
-        )
+    draft = (store.checkpoint(prev["id"]) or {}).get("changes") or prev.get("seed")
+    unpublished = prev["state"] not in ("pr_open", "merged", "publishing", "merging")
+    if unpublished and draft and prev.get("base"):
+        data.update({k: prev[k] for k in ("base", "origin") if k in prev}, seed=draft)
         if prev.get("pr"):
             data.update({k: prev[k] for k in ("head", "pr", "url") if k in prev})
     elif prev["state"] == "pr_open":
@@ -316,13 +329,13 @@ def continue_from(prev, data):
         )
 
 
-def enqueue(data, user, tasks, prev=None):
+def enqueue(data, user, tasks, prev=None, again=""):
     if not store.demo():
         r = store.queue()
         same = (
             "kodo:same:"
             + hashlib.sha256(
-                (user + json.dumps(data, sort_keys=True)).encode()
+                (user + again + json.dumps(data, sort_keys=True)).encode()
             ).hexdigest()
         )
         # A double tap or a network retry must not start the same mission twice.
@@ -340,7 +353,7 @@ def enqueue(data, user, tasks, prev=None):
     i = store.create(user, data)
     if not store.demo():
         r.set(same, i, ex=15)
-        if prev and data.get("seed"):
+        if prev and prev["state"] == "review" and data.get("seed"):
             store.change(prev, "closed")  # its draft now lives in the follow-up
         background(tasks, i)
     return {"id": i}
@@ -384,19 +397,23 @@ def waiting(j):
 def stream(j=Depends(owned)):
     t = launch(j["id"]) if waiting(j) else None
 
-    def generate():
-        last = None
+    async def generate():
+        # Waiting must not hold one of the server's threads for every open page.
+        seen = last = None
         for n in range(50):
-            now = store.get(j["id"])
-            data = json.dumps(public(now))
-            if data != last:
-                yield "data: " + data + "\n\n"
+            mark = await run_in_threadpool(store.version, j["id"])
+            if mark != seen:
+                seen = mark
+                now = await run_in_threadpool(store.get, j["id"])
+                data = json.dumps(await run_in_threadpool(public, now))
+                if data != last:
+                    yield "data: " + data + "\n\n"
+                last = data
+                if now["state"] not in (*store.READY, *store.BUSY, "pausing"):
+                    break
             elif n % 15 == 0:
                 yield ": ping\n\n"
-            last = data
-            if now["state"] not in (*store.READY, *store.BUSY, "pausing"):
-                break
-            time.sleep(0.8)
+            await asyncio.sleep(0.8)
 
     return StreamingResponse(
         generate(),
@@ -461,7 +478,10 @@ def act(action: str, tasks: BackgroundTasks, j=Depends(owned)):
         if s not in ("failed", "stopped", "interrupted", "closed"):
             raise HTTPException(409, "Cette mission ne peut pas être relancée")
         keep = ("repo", "branch", "prompt", "attachment", "ask", "services", "thread", "parent", "rollback")  # fmt: skip
-        return enqueue({k: j[k] for k in keep if k in j}, j["owner"], tasks)
+        data = {k: j[k] for k in keep if k in j}
+        if s in ("failed", "interrupted") and not j.get("rollback"):
+            continue_from(j, data)  # keep the unfinished edits
+        return enqueue(data, j["owner"], tasks, again=j["id"])
     if action == "rollback":
         if s != ("pushed" if store.demo() else "merged") or not j.get("files"):
             raise HTTPException(409, "Seule une mission fusionnée peut être annulée")
@@ -472,6 +492,8 @@ def act(action: str, tasks: BackgroundTasks, j=Depends(owned)):
             "rollback": j["id"],
         }
         return enqueue(data, j["owner"], tasks)
+    if action == "approve":
+        j.pop("auto_merge", None)
     if action == "approve_auto" and cfg.get("auto_merge") and cfg.get("merge") is True:
         j["auto_merge"], action = True, "approve"
     state = TRANSITIONS.get((s, action))

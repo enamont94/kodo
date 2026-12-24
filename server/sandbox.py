@@ -1,5 +1,6 @@
 """One disposable, unprivileged, offline container per mission (worker only)."""
 
+import io
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from pathlib import PurePosixPath
 
 from . import gateway, workspace
 
@@ -29,11 +31,12 @@ def available():
         return False
 
 
-def run_args(name, image, network):
+def run_args(name, image, network, job=""):
     return [
         "docker", "run", "-d", "--rm", "--init", "--pull=never",
         "--name", name,
         "--label", "kodo=1",
+        "--label", "kodo-job=" + job,
         "--network", network,
         "--read-only",
         "--cap-drop=ALL",
@@ -42,7 +45,7 @@ def run_args(name, image, network):
         "--cpus=2",
         "--memory=3g",
         "--memory-swap=3g",
-        "--user=65534:65534",
+        "--user=" + INSTALLER,
         "--tmpfs", "/work:rw,exec,size=2g,mode=1777",
         "--tmpfs", "/tmp:rw,exec,size=512m,mode=1777",
         "-e", "HOME=/tmp",
@@ -56,54 +59,187 @@ def run_args(name, image, network):
     ]  # fmt: skip
 
 
-class Sandbox:
-    """Dependencies are installed with registry access but without running any
-    repository code; the network is then cut before the first command."""
+REGISTRY = "https://registry.npmjs.org/"
+DIRS = ("", "web/", "frontend/", "app/")
+REQUIREMENTS = ("requirements.txt", "requirements-dev.txt")
+# name[extra] ==1.2 ; marker   No path, URL, VCS reference or pip option.
+PACKAGE = re.compile(
+    r"[A-Za-z0-9][\w.-]*(?:\[[\w,. -]+\])?\s*(?:[<>=!~][\w.*+!<>=~, -]*)?(?:;[^@/\\]*)?"
+)
+INSTALLER, AGENT = "65533:65533", "65534:65534"
+# Remove everything created by the agent's user; the installed dependencies stay.
+CLEAN = r"""
+find /work /tmp /dev/shm -mindepth 1 -user 65533 \( -name node_modules -o -name .kodo-venv \) -prune -o -user 65534 -prune -exec chmod -R u+rwX {} + 2>/dev/null
+find /work /tmp /dev/shm -mindepth 1 -user 65533 \( -name node_modules -o -name .kodo-venv \) -prune -o -user 65534 -prune -print0 | xargs -0 -r rm -rf --
+test -z "$(find /work /tmp /dev/shm -mindepth 1 -user 65533 \( -name node_modules -o -name .kodo-venv \) -prune -o -user 65534 -print -quit)"
+"""
 
-    def __init__(self, job, ws, cfg, guard, emit):
-        self.name = "kodo-" + re.sub(r"[^a-z0-9]", "", job["id"])[:32]
+
+class Sandbox:
+    """Dependencies are installed online by a separate user, from the base commit's
+    manifests only: neither the source nor an edit of the agent is present while the
+    network is up. The network is then cut, and only then does the code arrive."""
+
+    def __init__(self, job, ws, cfg, guard, emit, owner=""):
+        self.job = re.sub(r"[^a-z0-9]", "", job["id"])[:32]
+        self.name = "kodo-" + self.job + ("-" + owner[:8] if owner else "")
         self.ws, self.guard, self.emit = ws, guard, emit
         self.image = cfg.get("runner_image") or os.getenv("KODO_IMAGE", IMAGE)
         self.sent = None
 
     def start(self):
-        self.close()
-        network = "bridge" if self.setup_command() else "none"
+        remove("kodo-job=" + self.job)  # this one, or a lost worker's
+        self.sent = None
+        try:
+            files = self.manifests()
+        except ValueError as e:
+            self._run("none")
+            self.sync()
+            return 1, str(e)
+        setup = self.setup_command()
+        self._run("bridge" if setup else "none")
+        code, text = 0, "Aucune dépendance à installer"
+        if setup:
+            try:
+                with tempfile.TemporaryFile() as buf:
+                    with tarfile.open(fileobj=buf, mode="w") as tar:
+                        for path, body in files.items():
+                            info = tarfile.TarInfo(path)
+                            info.size = len(body.encode())
+                            tar.addfile(info, io.BytesIO(body.encode()))
+                    buf.seek(0)
+                    self._docker("exec", "-i", "-u", INSTALLER, self.name,
+                                 "tar", "-xf", "-", "-C", "/work", stdin=buf)  # fmt: skip
+                code, text = self.exec(setup, 420, INSTALLER)
+                # Leave the dependencies only, in directories the agent can write to.
+                self._docker(
+                    "exec", "-u", INSTALLER, self.name, "sh", "-c",
+                    "find /work -name node_modules -prune -o -name .kodo-venv -prune -o -type f -exec rm -f {} + ; "
+                    "find /work -mindepth 1 \\( -name node_modules -o -name .kodo-venv \\) -prune -o -type d -exec chmod 1777 {} + ; "
+                    # Docker may start commands with umask 0.
+                    "find /work \\( -name node_modules -o -name .kodo-venv \\) -prune -exec chmod -R go-w {} +",
+                )  # fmt: skip
+            finally:
+                self._docker("network", "disconnect", "-f", "bridge", self.name)
+        self.sync()
+        return code, text
+
+    def _run(self, network):
         subprocess.run(
-            run_args(self.name, self.image, network),
+            run_args(self.name, self.image, network, self.job),
             check=True, capture_output=True, timeout=60,
         )  # fmt: skip
-        self.sync()
+
+    def _docker(self, *args, stdin=None):
+        subprocess.run(
+            ["docker", *args], stdin=stdin, check=True, capture_output=True, timeout=120
+        )
+
+    def alive(self):
+        r = subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.Running}}", self.name],
+            capture_output=True, text=True, timeout=15,
+        )  # fmt: skip
+        return r.stdout.strip() == "true"
+
+    def _base(self, path):
+        """Content at the base commit, whatever the agent changed since."""
+        if path in self.ws.originals:
+            return self.ws.originals[path]
         try:
-            if network == "bridge":
-                return self.exec(self.setup_command(), 420)
-            return 0, "Aucune dépendance à installer"
-        finally:
-            if network == "bridge":
-                subprocess.run(
-                    ["docker", "network", "disconnect", "-f", "bridge", self.name],
-                    check=True, capture_output=True, timeout=20,
-                )  # fmt: skip
+            return self.ws._text(path)
+        except ValueError:
+            return None
+
+    def manifests(self):
+        """Files needed to install, reduced to plain registry packages."""
+        out = {}
+        for d in DIRS:
+            lock, package = (
+                self._base(d + "package-lock.json"),
+                self._base(d + "package.json"),
+            )
+            if lock and package:
+                try:
+                    packages = dict(json.loads(lock)["packages"])
+                except (ValueError, KeyError, TypeError):
+                    raise ValueError(
+                        "package-lock.json illisible ou trop ancien"
+                    ) from None
+                for name, p in packages.items():
+                    url = str(p.get("resolved") or "")
+                    if p.get("link") or not url:
+                        continue
+                    if not url.startswith(REGISTRY):
+                        raise ValueError(
+                            f"Dépendance npm hors du registre public : {name}"
+                        )
+                out[d + "package-lock.json"], out[d + "package.json"] = lock, package
+                for path in self.ws.paths():
+                    if path.startswith(d) and path.endswith("/package.json"):
+                        out[path] = self._base(path) or "{}"
+        for f in REQUIREMENTS:
+            if self._base(f) is not None:
+                out[f] = "\n".join(self._requirements(f)) + "\n"
+        return out
+
+    def _requirements(self, path, depth=0):
+        body = self._base(path)
+        if body is None or depth > 4:
+            raise ValueError("Fichier de dépendances introuvable : " + path)
+        rows = []
+        for line in body.replace("\\\n", " ").split("\n"):
+            line = re.sub(r"(?:^|\s)#.*", "", line)
+            line = re.sub(r"\s--hash=\S+", "", line).strip()
+            if not line:
+                continue
+            m = re.fullmatch(r"(?:-r|--requirement)[ =]*([\w./-]+)", line)
+            if m:
+                rows += self._requirements(
+                    workspace.check(str(PurePosixPath(path).parent / m[1])), depth + 1
+                )
+            elif PACKAGE.fullmatch(line):
+                rows.append(line)
+            else:
+                raise ValueError(
+                    "Dépendance Python non standard refusée : " + line[:80]
+                )
+        return rows
+
+    def changed_manifests(self):
+        names = ("package.json", "package-lock.json", "requirements", "pyproject.toml")
+        return [p for p in self.ws.changes if p.split("/")[-1].startswith(names)]
 
     def setup_command(self):
         """Fixed commands, never taken from the repository. No lifecycle script runs."""
-        root, cmds = self.ws.root, []
-        for d in ("", "web/", "frontend/", "app/"):
-            if (root / d / "package-lock.json").is_file():
-                cmds.append(
-                    f"(cd ./{d} && npm ci --ignore-scripts --no-audit --no-fund)"
-                )
-        reqs = [
-            f
-            for f in ("requirements.txt", "requirements-dev.txt")
-            if (root / f).is_file()
+        cmds = [
+            f"(cd ./{d} && npm ci --ignore-scripts --no-audit --no-fund --registry={REGISTRY})"
+            for d in DIRS
+            if self._base(d + "package-lock.json") and self._base(d + "package.json")
         ]
+        reqs = [f for f in REQUIREMENTS if self._base(f) is not None]
         if reqs:
             cmds.append(
                 "python3 -m venv --system-site-packages .kodo-venv && pip install -q --only-binary=:all: "
                 + " ".join("-r " + f for f in reqs)
             )
         return " && ".join(cmds)
+
+    def reset(self):
+        """Erase whatever the agent's commands left, then copy the draft again."""
+        subprocess.run(
+            ["docker", "exec", "-u", AGENT, self.name, "sh", "-c", "kill -9 -1"],
+            capture_output=True, timeout=30,
+        )  # fmt: skip
+        r = subprocess.run(
+            ["docker", "exec", "-u", AGENT, self.name, "sh", "-c", CLEAN],
+            capture_output=True, timeout=120,
+        )  # fmt: skip
+        if r.returncode:
+            return self.start()
+        self.sent = None
+        self.sync()
+        return 0, ""
 
     def python(self):
         r = self.ws.root
@@ -126,22 +262,22 @@ class Sandbox:
             ] + [p for p, body in self.ws.changes.items() if body is None]  # fmt: skip
             if gone:
                 subprocess.run(
-                    ["docker", "exec", self.name, "rm", "-f", "--", *gone],
+                    ["docker", "exec", "-u", AGENT, self.name, "rm", "-f", "--", *gone],
                     capture_output=True, timeout=30,
                 )  # fmt: skip
             subprocess.run(
-                ["docker", "exec", "-i", self.name, "tar", "-xf", "-", "-C", "/work", "--no-same-owner"],
+                ["docker", "exec", "-i", "-u", AGENT, self.name, "tar", "-xf", "-", "-C", "/work", "--no-same-owner"],
                 stdin=buf, check=True, capture_output=True, timeout=120,
             )  # fmt: skip
         self.sent = dict(self.ws.changes)
 
-    def exec(self, command, limit=180):
+    def exec(self, command, limit=180, user=AGENT):
         """Run a shell command. Returns (exit code, masked output tail)."""
         proc = subprocess.Popen(
-            ["docker", "exec", self.name, "timeout", "-k", "5", str(int(limit)), "sh", "-c", command],
+            ["docker", "exec", "-u", user, self.name, "timeout", "-k", "5", str(int(limit)), "sh", "-c", command],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )  # fmt: skip
-        buf, pending, last = b"", b"", time.monotonic()
+        buf, pending, last, shown = b"", b"", time.monotonic(), 0
         try:
             with selectors.DefaultSelector() as sel:
                 sel.register(proc.stdout, selectors.EVENT_READ)
@@ -156,8 +292,12 @@ class Sandbox:
                         pending = (pending + chunk)[-3000:]
                     if pending and time.monotonic() - last > 1:
                         cut = pending.rfind(b"\n") + 1
-                        if cut:
-                            self.emit(pending[:cut].decode(errors="replace"))
+                        if cut and shown <= 400:
+                            shown += pending[:cut].count(b"\n")
+                            if shown > 400:
+                                self.emit("… affichage limité, la commande continue …")
+                            else:
+                                self.emit(pending[:cut].decode(errors="replace"))
                             pending, last = pending[cut:], time.monotonic()
             code = proc.wait(timeout=10)
         except BaseException:
@@ -167,7 +307,9 @@ class Sandbox:
         if pending.strip():
             self.emit(pending.decode(errors="replace"))
         text = gateway.redact(
-            re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", buf.decode(errors="replace"))
+            re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", buf.decode(errors="replace")).replace(
+                "\0", ""
+            )
         )
         if len(text) > 12000:
             text = text[:3000] + "\n… sortie tronquée …\n" + text[-9000:]
@@ -180,7 +322,7 @@ class Sandbox:
         if cfg.get("test_commands"):
             return list(cfg["test_commands"])
         root, cmds = self.ws.root, []
-        for d in ("", "web/", "frontend/", "app/"):
+        for d in DIRS:
             f = root / d / "package.json"
             if not f.is_file():
                 continue
@@ -204,8 +346,12 @@ class Sandbox:
 
 def sweep():
     """Remove containers left behind by a crashed worker."""
+    remove("kodo=1")
+
+
+def remove(label):
     ids = subprocess.run(
-        ["docker", "ps", "-aq", "--filter", "label=kodo=1"],
+        ["docker", "ps", "-aq", "--filter", "label=" + label],
         capture_output=True, text=True, timeout=15,
     ).stdout.split()  # fmt: skip
     if ids:

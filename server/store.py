@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sqlite3
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -12,7 +13,11 @@ from uuid import uuid4
 
 
 def root():
-    d = Path(os.getenv("KODO_HOME", ".kodo")).resolve()
+    """Scratch directory. Serverless hosts only allow the temporary one."""
+    home = os.getenv("KODO_HOME")
+    if not home:
+        home = Path(tempfile.gettempdir()) / "kodo" if os.getenv("VERCEL") else ".kodo"
+    d = Path(home).resolve()
     d.mkdir(exist_ok=True, mode=0o700, parents=True)
     return d
 
@@ -216,12 +221,12 @@ def digest(changes):
 
 
 def event(i, msg):
-    from .gateway import redact
+    from .gateway import redact, scrub
 
     if isinstance(msg, dict):
-        body = "@KODO:" + json.dumps(msg)
+        body = "@KODO:" + json.dumps(scrub(msg))
     else:
-        body = redact(msg)[:2000].replace("@KODO:", "")
+        body = plain(scrub(redact(msg)))[:2000]
     with db() as sql:
         query(
             sql,
@@ -230,14 +235,19 @@ def event(i, msg):
         )
 
 
+def plain(line):
+    """A message can never be read back as a graph record, which starts with @KODO:."""
+    return " " + line if line.startswith("@KODO:") else line
+
+
 def output(i, text):
     """Terminal output, one event per line, in a single statement."""
     import re
 
-    from .gateway import redact
+    from .gateway import redact, scrub
 
-    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", redact(text)).replace("@KODO:", "")
-    rows = [r[:1000] for r in text.splitlines() if r.strip()]
+    text = scrub(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", redact(text)))
+    rows = [plain(r[:1000]) for r in text.splitlines() if r.strip()]
     if len(rows) > 120:
         rows = rows[:20] + [f"… {len(rows) - 80} lignes masquées …"] + rows[-60:]
     if rows:
@@ -274,6 +284,17 @@ def streaming(i):
 
 def events(i):
     return timeline(i)[0]
+
+
+def version(i):
+    """Changes whenever the mission does: cheap enough to poll."""
+    with db() as sql:
+        row = query(
+            sql,
+            "SELECT state,data,(SELECT max(seq) FROM @events WHERE job=?) FROM @jobs WHERE id=?",
+            (i, i),
+        ).fetchone()
+    return tuple(row or ()), streaming(i)
 
 
 def create(owner, data):
@@ -356,17 +377,19 @@ FINAL = {
 QUIET = ("queued", "resuming", "approved", "merge_requested", "pausing")
 
 
-def change(j, state, data=True):
+def change(j, state, data=True, lease=None):
     """Compare-and-set transition. With data=False only the state is written, so an
-    API request can never overwrite what a running worker just saved."""
+    API request can never overwrite what a running worker just saved. A worker passes
+    its lease: once another one took over, it cannot change anything."""
     q = "UPDATE @jobs SET state=?,updated=?" + (",data=?" if data else "")
     p = [state, int(time.time())] + ([packed(j)] if data else [])
     if state not in (*BUSY, "pausing"):
         q += ",lease_owner=NULL,lease_until=NULL"
+    q, p = q + " WHERE id=? AND state=?", [*p, j["id"], j["state"]]
+    if lease:
+        q, p = q + " AND lease_owner=?", [*p, lease.owner]
     with db() as sql:
-        ok = query(
-            sql, q + " WHERE id=? AND state=?", (*p, j["id"], j["state"])
-        ).rowcount
+        ok = query(sql, q, p).rowcount
     if ok:
         j["state"] = state
         settled(j)
@@ -476,18 +499,34 @@ def claim(i, parallel=3):
     if before in BUSY:
         j["resumes"] = j.get("resumes", 0) + 1
         event(i, "Worker interrompu · reprise au dernier point enregistré")
+        for s in timeline(i)[1]:
+            if s["status"] == "running":
+                trace(
+                    i,
+                    s["kind"],
+                    s["label"],
+                    "cancelled",
+                    s["id"],
+                    error="Worker interrompu",
+                )
     settled(j)
     return j, lease
 
 
-def save(j, lease):
-    """Persist job data while holding the lease."""
+def save(j, lease, checkpoint=None):
+    """Persist job data, and the checkpoint with it, while holding the lease."""
     with db() as sql:
         ok = query(
             sql,
             "UPDATE @jobs SET data=?,updated=? WHERE id=? AND lease_owner=?",
             (packed(j), int(time.time()), j["id"], lease.owner),
         ).rowcount
+        if ok and checkpoint is not None:
+            query(
+                sql,
+                "INSERT INTO @checkpoints(job,data) VALUES(?,?) ON CONFLICT(job) DO UPDATE SET data=excluded.data",
+                (j["id"], json.dumps(checkpoint)),
+            )
     if not ok:
         lease.check()  # stopped, paused, or lost
         raise Lost()
@@ -509,15 +548,6 @@ def checkpoint(i):
     with db() as sql:
         row = query(sql, "SELECT data FROM @checkpoints WHERE job=?", (i,)).fetchone()
     return json.loads(row[0]) if row else None
-
-
-def save_checkpoint(i, data):
-    with db() as sql:
-        query(
-            sql,
-            "INSERT INTO @checkpoints(job,data) VALUES(?,?) ON CONFLICT(job) DO UPDATE SET data=excluded.data",
-            (i, json.dumps(data)),
-        )
 
 
 def beat(persistent=False, executes=False):
@@ -553,7 +583,7 @@ def runtime():
             "executes": executes,
             "detail": "Worker Docker actif : commandes et tests réels"
             if executes
-            else "Le worker GitHub Actions démarre à la demande",
+            else "Exécution demandée à GitHub Actions pour chaque mission",
         }
     return {
         "mode": "direct",
@@ -593,7 +623,10 @@ def housekeeping():
         ).fetchall()
     for (i,) in rows:
         j = get(i)
-        if j.get("wait_reason") == "quota" and j.get("resume_at", 0) <= now:
+        if (
+            j.get("wait_reason") in ("quota", "service")
+            and j.get("resume_at", 0) <= now
+        ):
             for k in ("wait_reason", "resume_at"):
                 j.pop(k, None)
             change(j, "resuming")
@@ -602,13 +635,15 @@ def housekeeping():
 
 
 def ready():
-    """Oldest mission that can be claimed now."""
+    """Missions that can be claimed now, a few per user so that nobody is starved."""
     with db() as sql:
         return [
             r[0]
             for r in query(
                 sql,
-                "SELECT id FROM @jobs WHERE state IN (?,?,?,?) OR (state IN (?,?,?) AND coalesce(lease_until,0)<?) ORDER BY updated LIMIT 10",
+                "SELECT id FROM (SELECT id,updated,row_number() OVER (PARTITION BY owner ORDER BY updated) AS rank FROM @jobs"
+                " WHERE state IN (?,?,?,?) OR (state IN (?,?,?) AND coalesce(lease_until,0)<?)) AS waiting"
+                " WHERE rank<=4 ORDER BY rank,updated LIMIT 40",
                 (*READY, *BUSY, int(time.time())),
             ).fetchall()
         ]
@@ -617,19 +652,20 @@ def ready():
 _tidied = 0.0
 
 
-def next_job(wait=2):
+def candidates(wait=2):
+    """Missions to try, in order: the one just queued, then every waiting one."""
     global _tidied
+    first = []
     if not demo() and wait:
         try:
             item = queue().blpop("kodo:jobs", timeout=wait)
-            if item:
-                return item[1]
+            first = [item[1]] if item else []
         except Exception:
             time.sleep(1)
     if time.monotonic() - _tidied > 20 or not wait:
         _tidied = time.monotonic()
         housekeeping()
-    return next(iter(ready()), None)
+    return first + [i for i in ready() if i not in first]
 
 
 # Explicit action records share the ordered append-only log with terminal messages.
@@ -689,8 +725,11 @@ def timeline(i):
         if not msg.startswith("@KODO:"):
             logs.append((stamp, msg))
             continue
-        row = json.loads(msg[6:])
-        key = row["id"]
+        try:
+            row = json.loads(msg[6:])
+            key = row["id"]
+        except (ValueError, KeyError, TypeError):
+            continue
         if key not in steps:
             steps[key] = {
                 "depends": list(steps)[-1:],

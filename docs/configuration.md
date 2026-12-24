@@ -16,6 +16,8 @@
 | `KODO_DAILY_CALLS` | non | Plafond quotidien d’appels, 250 par défaut |
 | `KODO_SLICE` | non | Durée d’une tranche dans l’API, 280 s par défaut |
 | `KODO_RUNNER=github`, `KODO_ALLOW_ACTIONS=1`, `KODO_RUNNER_REPO`, `KODO_RUNNER_INSTALLATION`, `KODO_RUNNER_REF` | non | Exécution sur GitHub Actions |
+| `KODO_HOME` | non | Dossier de travail ; dossier temporaire sur Vercel, `.kodo` ailleurs |
+| `KODO_PARALLEL` | non | Missions simultanées par worker, 2 par défaut |
 | `KODO_IMAGE` | non | Image des missions, `kodo-runner:local` par défaut |
 | `KODO_VAULT_KEY` ou `KODO_VAULT_FILE` | non | Clé Fernet des connexions personnelles |
 | `VAPID_PUBLIC`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | non | Notifications ; générées et conservées en base sinon |

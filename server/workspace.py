@@ -36,6 +36,7 @@ def check(path, write=False):
         or ".." in p.parts
         or "\\" in path
         or re.search(r"[\x00-\x1f\x7f]", path)
+        or any(len(x.encode()) > 200 for x in p.parts)
         or ".git" in (x.lower() for x in p.parts)
     ):
         raise ValueError("Chemin refusé : " + path[:120])
@@ -49,24 +50,32 @@ def check(path, write=False):
     return path
 
 
+def lines(text):
+    """Lines with their ending, split on \\n only, as Git does."""
+    return re.findall(r"[^\n]*\n|[^\n]+", text or "")
+
+
 class Workspace:
     def __init__(self, root, base):
         self.root = Path(root).resolve()
         self.base = base
         self.changes = {}  # path -> new text, or None when deleted
         self.originals = {}  # path -> text at base, or None when new
+        self.links = set()
 
     @classmethod
     def unpack(cls, archive, root, base):
         root = Path(root)
         shutil.rmtree(root, ignore_errors=True)
         root.mkdir(parents=True)
-        total = count = 0
+        total, count, links = 0, 0, set()
         with tarfile.open(archive, "r:gz") as tar:
             for m in tar:
                 # Links and devices are dropped: they could escape the workspace.
                 rel = m.name.split("/", 1)[1] if "/" in m.name else ""
                 if not m.isfile() or not rel:
+                    if m.issym() or m.islnk():
+                        links.add(rel)
                     continue
                 if ".." in PurePosixPath(rel).parts or rel.startswith("/"):
                     raise ValueError("Archive refusée")
@@ -79,7 +88,9 @@ class Workspace:
                 with tar.extractfile(m) as src, open(target, "wb") as dst:
                     shutil.copyfileobj(src, dst)
                 target.chmod(0o755 if m.mode & 0o111 else 0o644)
-        return cls(root, base)
+        ws = cls(root, base)
+        ws.links = links
+        return ws
 
     def restore(self, changes):
         for path, body in changes.items():
@@ -109,6 +120,8 @@ class Workspace:
 
     def _set(self, path, body):
         path = check(path, write=True)
+        if path in self.links:
+            raise ValueError("Lien symbolique, non modifiable : " + path)
         if path not in self.originals:
             self.originals[path] = self._text(path)
         f = self.root / path
@@ -145,18 +158,19 @@ class Workspace:
         body = self._text(path)
         if body is None:
             raise ValueError("Fichier introuvable : " + path)
-        lines = gateway.redact(body).splitlines()
+        rows = gateway.redact(body).split("\n")
+        rows = rows[:-1] if rows[-1] == "" else rows
         start = max(1, int(start or 1))
-        end = min(len(lines), int(end or start + 399), start + 599)
+        end = min(len(rows), int(end or start + 399), start + 599)
         out, size = [], 0
         for n in range(start, end + 1):
-            row = f"{n}\t{lines[n - 1][:1000]}"
+            row = f"{n}\t{rows[n - 1][:1000]}"
             size += len(row) + 1
             if size > 32000:
                 end = n - 1
                 break
             out.append(row)
-        tail = f"\n[{len(lines)} lignes, affichées {start}-{end}]"
+        tail = f"\n[{len(rows)} lignes, affichées {start}-{end}]"
         return "\n".join(out) + tail
 
     def search(self, query, pattern="", limit=80):
@@ -178,9 +192,10 @@ class Workspace:
                 continue
             if body is None or needle not in body.lower():
                 continue
-            for n, line in enumerate(body.splitlines(), 1):
+            # Mask the whole file first: one line of a key is not recognisable alone.
+            for n, line in enumerate(gateway.redact(body).split("\n"), 1):
                 if needle in line.lower():
-                    hits.append(f"{path}:{n}: {gateway.redact(line.strip())[:220]}")
+                    hits.append(f"{path}:{n}: {line.strip()[:220]}")
                     if len(hits) >= limit:
                         return "\n".join(hits) + "\n… limite atteinte, précisez"
         return "\n".join(hits) or "Aucun résultat"
@@ -202,7 +217,7 @@ class Workspace:
             raise ValueError(
                 f"Le texte à remplacer apparaît {n} fois dans {path} ; il doit être exact et unique"
             )
-        self._set(path, gateway_checked(new, body.replace(old, new, 1)))
+        self._set(path, gateway_checked(new, body.replace(old, new, 1), body))
         return "Modifié : " + path
 
     def write(self, path, content):
@@ -211,10 +226,9 @@ class Workspace:
             raise ValueError("Contenu masqué : utilisez une modification ciblée")
         if len(content) > 400_000:
             raise ValueError("Fichier trop volumineux")
-        existed = (self.root / path).exists()
-        if existed:
-            self._text(path)  # refuses to replace a binary file
-        self._set(path, gateway_checked(content, content))
+        before = self._text(path)  # refuses to replace a binary file
+        existed = before is not None
+        self._set(path, gateway_checked(content, content, before))
         return ("Remplacé : " if existed else "Créé : ") + path
 
     def delete(self, path):
@@ -227,18 +241,20 @@ class Workspace:
     # --- result ---
 
     def diff(self):
+        """What will be published. Existing credentials are masked; additions never are."""
         out, files = [], []
         for path in sorted(self.changes):
             before, after = self.originals[path], self.changes[path]
             rows = list(
                 difflib.unified_diff(
-                    (before or "").splitlines(True),
-                    (after or "").splitlines(True),
+                    lines(before),
+                    lines(after),
                     "/dev/null" if before is None else "a/" + path,
                     "/dev/null" if after is None else "b/" + path,
                 )
             )
             out.append(f"diff --git a/{path} b/{path}\n")
+            rows = [*rows[:2], *masked(rows[2:], before)]
             out += [
                 r if r.endswith("\n") else r + "\n\\ No newline at end of file\n"
                 for r in rows
@@ -262,7 +278,20 @@ class Workspace:
         return f.is_file() and bool(f.stat().st_mode & 0o111)
 
 
-def gateway_checked(written, whole):
+def masked(rows, before):
+    safe, n = lines(gateway.redact(before or "")), 0
+    for r in rows:
+        if r.startswith("@@"):
+            n = int(re.match(r"@@ -(\d+)", r)[1]) - 1
+            if re.match(r"@@ -\d+,0 ", r):
+                n += 1
+        elif r[0] in " -":
+            r = r[0] + (safe[n] if n < len(safe) else gateway.MASK + "\n")
+            n += 1
+        yield r
+
+
+def gateway_checked(written, whole, before):
     """Refuse a credential introduced by the agent, not one already in the file."""
-    gateway.clean(written)
+    gateway.clean(written, before)
     return whole

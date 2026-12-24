@@ -1694,6 +1694,24 @@ aside > .grip {
   margin: 4px 0;
   background: var(--surface);
 }
+/* On a phone a change is approved from this view: every character must be visible,
+   so lines wrap and a single line number is kept. */
+@media (max-width: 919px) {
+  .diffLines {
+    width: 100%;
+  }
+  .dl code {
+    flex: 1;
+    min-width: 0;
+    padding-right: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .dl:not(.del) .ln:first-child,
+  .dl.del .ln:nth-child(2) {
+    display: none;
+  }
+}
 .plainDiff {
   flex: 1;
   padding: 14px;

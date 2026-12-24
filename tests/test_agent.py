@@ -198,7 +198,7 @@ def test_crashed_worker_resumes_from_checkpoint(client, fake):
     assert not worker.run(i)  # the lease still protects the mission
     with store.db() as sql:
         sql("UPDATE kodo.jobs SET lease_until=0 WHERE id=?", (i,))
-    assert store.next_job(0) == i and worker.run(i)
+    assert store.candidates(0)[0] == i and worker.run(i)
     j = state(client, i)
     assert j["state"] == "review" and "a + b" in j["diff"] and len(fake.requests) == 3
 
@@ -255,7 +255,7 @@ def test_daily_quota_suspends_then_resumes_without_paid_model(client, fake):
     store.put(j)
     store.queue().flushdb()
     fake.turns = FIX[1:]
-    assert store.next_job(0) == i
+    assert store.candidates(0)[0] == i
     worker.run(i)
     assert state(client, i)["state"] == "review"
 
@@ -332,7 +332,10 @@ def test_tampered_draft_is_not_published(client, fake):
     worker.run(i)
     saved = store.checkpoint(i)
     saved["changes"]["calc.py"] = "import os\n"
-    store.save_checkpoint(i, saved)
+    with store.db() as sql:
+        store.query(
+            sql, "UPDATE @checkpoints SET data=? WHERE job=?", (json.dumps(saved), i)
+        )
     client.post(f"/jobs/{i}/approve")
     worker.run(i)
     assert "diff approuvé" in state(client, i)["error"] and list(fake.refs) == ["main"]

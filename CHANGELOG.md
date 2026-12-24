@@ -21,7 +21,16 @@
 - L’API pouvait écraser les données écrites par le worker.
 - Le filtre de secrets bloquait du code ordinaire ; il cible maintenant des formats précis.
 
+- Un brouillon n’est plus perdu quand le quota s’épuise, qu’une mission échoue ou qu’elle est relancée.
+- Un worker remplacé ne peut plus modifier la mission de son successeur.
+- Une réponse tronquée de Gemini n’est plus livrée comme terminée ; un appel d’outil mal formé n’arrête plus la mission.
+- Une coupure brève de Redis ou de PostgreSQL met la mission en attente au lieu de la faire échouer.
+- « Tests réussis » porte uniquement sur le diff, dans un environnement nettoyé.
+
 ### Sécurité
+- Aucun code du dépôt n’est exécuté pendant que le réseau est ouvert.
+- Le diff à approuver montre toujours toutes les lignes ajoutées, sans défilement horizontal sur mobile.
+- Filtre de secrets en temps linéaire, avec plus de formats.
 - RLS activé et droits retirés à `anon` et `authenticated` sur les tables de Kodo.
 - Conteneurs sans privilèges, en lecture seule. Contrôle des chemins et des archives.
 - En-têtes de sécurité HTTP, dépendance `dompurify` corrigée.

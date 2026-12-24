@@ -75,11 +75,16 @@ def subscribe(user, subscription):
     if store.demo():
         raise HTTPException(409, "Notifications indisponibles en démo")
     if subscription:
-        url = urlsplit(str(subscription.get("endpoint", "")))
+        keys = subscription.get("keys")
+        try:
+            url = urlsplit(str(subscription.get("endpoint", "")))
+            port = url.port
+        except ValueError:
+            raise HTTPException(422, "Adresse push invalide") from None
         host = url.hostname or ""
         if (
             url.scheme != "https"
-            or url.port
+            or port
             or url.username
             or not (
                 host
@@ -90,7 +95,10 @@ def subscribe(user, subscription):
                 }
                 or host.endswith(".notify.windows.com")
             )
-            or not (subscription.get("keys") or {}).get("auth")
+            or not isinstance(keys, dict)
+            or not all(
+                isinstance(keys.get(k), str) and keys[k] for k in ("auth", "p256dh")
+            )
         ):
             raise HTTPException(422, "Service push non autorisé")
     store.save_setting(user, "push", subscription or None)

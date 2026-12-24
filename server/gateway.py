@@ -13,35 +13,42 @@ from . import store
 
 # --- Secret filter -----------------------------------------------------------
 
+# Every quantifier is bounded: untrusted text of any shape is filtered in linear time.
 # Recognisable credentials. Safe to block on: ordinary source code never matches.
+PEM = r"-----BEGIN (?:[A-Z0-9]{1,12} ){0,3}PRIVATE KEY(?: BLOCK)?-----"
 SECRET = re.compile(
-    r"-----BEGIN [^\n]*PRIVATE KEY"
-    r"|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[\w-]{20,}|AKIA[A-Z0-9]{16}"
+    PEM
+    + r"|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[\w-]{20,}|AKIA[A-Z0-9]{16}"
     r"|AIza[\w-]{30,}|AQ\.[\w-]{30,}|xox[baprs]-[\w-]{10,}|sb_secret_[\w-]{10,}|glpat-[\w-]{15,}"
+    r"|GOCSPX-[\w-]{6,}|ya29\.[\w-]{20,}"
     r"|npm_[A-Za-z0-9]{30,}|(?:sk|rk)_(?:live|test)_\w{16,}"
-    r"|eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,})"
-    r"|(?i:bearer)\s+[\w.~+/-]{24,}"
-    r"|://[^/\s:@'\"{}$<>]+:[^/\s@'\"{}$<>]{4,}@"
+    r"|eyJ[\w-]{10,1000}\.eyJ[\w-]{10,4000}\.[\w-]{10,2000})"
+    r"|(?i:bearer)[ \t]{1,8}[\w.~+/-]{24,}"
+    r"|://[^/\s:@'\"{}$<>]{0,256}:[^/\s@'\"{}$<>]{4,512}@"
+)
+# A key may sit in a string literal, indented or in a diff: its body never holds
+# parentheses or brackets, so the mask cannot swallow neighbouring code.
+KEY_BLOCK = re.compile(
+    PEM + r"(?:[A-Za-z0-9+/=\s\\\"',:-]{0,8000}?-----END [A-Z0-9 ]{0,40}-----"
+    r"|(?:[\s\"'+\\nr]{0,12}[A-Za-z0-9+/=]{20,100})*)"
 )
 # `password = "literal"` style assignments: masked before leaving, never blocking.
 ASSIGNED = re.compile(
-    r"(?i)([\w.-]*(?:passw(?:or)?d|passphrase|secret|api[_-]?key|token|private[_-]?key|access[_-]?key|credential)[\w.-]*"
-    r"['\"]?\s*[:=]\s*)(?:(['\"])([^'\"\s]{8,})\2|([^\s'\"(){}\[\],;<>$]{8,})(?=\s*$))",
+    r"(?i)((?:passw(?:or)?d|passphrase|secret|api[_-]?key|token|private[_-]?key|access[_-]?key|credential)[\w.-]{0,40}"
+    r"['\"]?[ \t]{0,16}[:=][ \t]{0,16})(?:(['\"])([^'\"\s]{8,200})\2"
+    r"|(?!\$)([^\s'\"(){}\[\],;<>]{8,200})(?=[ \t]{0,32}(?:#.*)?$))",
     re.MULTILINE,
 )
 MASK = "[SECRET MASQUÉ]"
 
 
 def redact(text):
-    text = re.sub(
-        r"-----BEGIN [^\n]*PRIVATE KEY.*?(?:-----END [^\n]*-----|\Z)",
-        MASK,
-        str(text),
-        flags=re.DOTALL,
-    )
-    text = SECRET.sub(MASK, text)
+    """Mask credentials. The number of lines never changes."""
 
-    def mask(m):
+    def block(m):
+        return MASK + "\n" * m[0].count("\n")
+
+    def assigned(m):
         value = m[3] or m[4]
         # `token = user.token` is code, `PASSWORD=hunter` (no spaces) is a setting.
         env_style = re.search(r"\w=$", m[1]) and "." not in value
@@ -55,13 +62,28 @@ def redact(text):
         quote = m[2] or ""
         return m[1] + quote + MASK + quote
 
-    return ASSIGNED.sub(mask, text)
+    return ASSIGNED.sub(assigned, SECRET.sub(MASK, KEY_BLOCK.sub(block, str(text))))
 
 
-def clean(s):
-    if SECRET.search(s):
+def clean(s, known=""):
+    """Refuse a credential, except one that `known` (the original file) already holds."""
+    if any(m[0] not in (known or "") for m in SECRET.finditer(s)):
         raise ValueError("Contenu sensible refusé")
     return s
+
+
+def scrub(o):
+    """Text that PostgreSQL and UTF-8 accept: no NUL, no lone surrogate."""
+    if isinstance(o, str):
+        o = o.replace("\0", "")
+        try:
+            o.encode()
+            return o
+        except UnicodeEncodeError:
+            return o.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    if isinstance(o, dict):
+        return {scrub(k): scrub(v) for k, v in o.items()}
+    return [scrub(v) for v in o] if isinstance(o, list) else o
 
 
 # --- Gemini ------------------------------------------------------------------
@@ -229,7 +251,7 @@ def generate(j, system, contents, tools, guard, on_text=lambda t: None):
             "contents": contents
             if j.get("provider") in (None, model)
             else _portable(contents),
-            "generationConfig": {"maxOutputTokens": 16384, "temperature": 0.2},
+            "generationConfig": {"maxOutputTokens": 32768, "temperature": 0.2},
         }
         if tools:
             body["tools"] = [{"functionDeclarations": tools}]
@@ -277,11 +299,26 @@ def generate(j, system, contents, tools, guard, on_text=lambda t: None):
                     break
                 _sleep(2 ** (attempt + 1), guard)
                 continue
-            if not any(p.get("text") or p.get("functionCall") for p in parts):
-                failures.append(f"{model} · réponse vide ({finish})")
+            if finish != "STOP" or not any(
+                p.get("text") or p.get("functionCall") for p in parts
+            ):
+                # Never deliver a truncated or filtered answer as a finished one.
+                failures.append(f"{model} · réponse incomplète ({finish or 'coupée'})")
+                store.event(j["id"], "Gemini · " + failures[-1])
+                body["generationConfig"]["maxOutputTokens"] = 65536
                 if attempt >= 1:
                     break
                 continue
+            parts = scrub(parts)
+            for p in parts:
+                if "functionCall" in p:
+                    call = p["functionCall"] or {}
+                    args = call.get("args")
+                    p["functionCall"] = {
+                        **call,
+                        "name": str(call.get("name") or "inconnu"),
+                        "args": args if isinstance(args, dict) else {},
+                    }
             j["provider"] = model
             tokens = int(used.get("totalTokenCount") or 0)
             j["tokens"] = j.get("tokens", 0) + tokens
