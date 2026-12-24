@@ -1,7 +1,7 @@
-# Free cloud worker: Kodo's API dispatches this workflow whenever a mission is
-# queued, approved or merged. The run executes every ready mission, then stops.
+# On-demand worker: with KODO_RUNNER=github and KODO_ALLOW_ACTIONS=1, Kodo's API
+# starts this workflow when a mission is ready. It runs every ready mission, then stops.
 # Secrets (Settings → Secrets and variables → Actions): DATABASE_URL, REDIS_URL,
-# GEMINI_API_KEY, KODO_APP_PRIVATE_KEY. Projects and models come from kodo.json.
+# GEMINI_API_KEY, KODO_APP_PRIVATE_KEY. Projects come from kodo.json.
 name: Kodo worker
 on:
   workflow_dispatch:
@@ -13,23 +13,18 @@ permissions:
 jobs:
   work:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements-worker.txt
-      - run: pip install -r requirements-worker.txt
-      - name: Images des contrôles
-        run: |
-          python - <<'PY' | sort -u | xargs -r -n1 docker pull -q
-          import json
-          for p in json.load(open("kodo.json"))["projects"].values():
-              if p.get("image"):
-                  print(p["image"])
-          PY
+      - run: pip install -r requirements.txt
+      - name: Image des missions
+        run: docker build -q -t kodo-runner:local - < infra/Dockerfile.runner
       - name: Missions
         run: python -m server.worker --drain
         env:
@@ -40,4 +35,3 @@ jobs:
           GITHUB_APP_ID: "6221498"
           FREE_ONLY: "true"
           KODO_HOME: ${{ runner.temp }}/kodo
-          OPENHANDS_SUPPRESS_BANNER: "1"

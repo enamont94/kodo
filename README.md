@@ -1,53 +1,61 @@
 # KODO · You ask. It codes.
 
-Studio de développement pour les dépôts GitHub autorisés. Version pilote. [Déploiement multiservice et liaisons](docs/services.md) · [Graphe mobile](docs/mobile-graph.png) · [Graphe ordinateur](docs/graph.png). [Preuves des dix phases](docs/verification.md) · [Dépendances et licences](docs/audit.md) · [Mobile](docs/mobile.png)
+Agent de développement pour vos dépôts GitHub, utilisable depuis un téléphone ou un ordinateur. Vous décrivez une modification, Kodo lit le dépôt, écrit le code, montre le diff et ouvre une pull request après votre accord.
 
-![Studio Kodo en mode local](docs/studio.png)
+**État : pré-version.** Le détail de ce qui est prouvé et de ce qui ne l’est pas se trouve dans [docs/verification.md](docs/verification.md).
 
-## Lancer la démo
+![Démo locale : conversation et graphe des opérations](docs/studio.png)
 
-Sur Linux ou macOS avec Python 3.12, Git et Node 24, depuis la racine du dépôt, dans un environnement sans configuration de production.
+<img src="docs/mobile.png" width="260" alt="Relecture sur mobile, données de test">
+
+## Ce que fait Kodo
+
+1. Il télécharge le commit de base du dépôt et donne à Gemini des outils pour lister, chercher, lire, modifier, créer et supprimer des fichiers. Le modèle ne reçoit que ce qu’il demande à lire.
+2. Quand un worker Docker est disponible, il installe les dépendances et lance de vraies commandes et de vrais tests dans un conteneur jetable, sans réseau après l’installation. En cas d’échec, il corrige trois fois au maximum.
+3. Il s’arrête sur un diff à relire. Rien n’est publié sans votre validation.
+4. Il crée une branche `kodo/<mission>`, un commit et une pull request par l’API GitHub. Jamais de force-push.
+5. Il peut fusionner si le projet l’autorise, suivre la CI et préparer un retour arrière sous forme de nouvelle mission.
+
+L’état de chaque mission est enregistré après chaque étape. Fermer l’application n’interrompt pas le travail ; un worker arrêté est remplacé et reprend au dernier point enregistré.
+
+## Deux modes d’exécution
+
+| | Dans l’API Vercel | Worker Docker ou GitHub Actions |
+|---|---|---|
+| Lire, modifier, publier | Oui | Oui |
+| Continuer application fermée | Oui, par tranches de 280 s enchaînées | Oui |
+| Commandes et tests | **Non**, affichés « non exécutés » | Oui |
+
+## Démo locale
+
+Python 3.12, Git et Node 24. La démo n’appelle ni Gemini ni GitHub : elle applique uniquement la consigne « Remplace X par Y » à un dépôt Git local.
 
 ```sh
-python3.12 -m venv .venv
-. .venv/bin/activate
+python3.12 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-demo.txt
 npm ci --prefix web
 sh demo.sh
 ```
 
-Ouvrir http://localhost:3000 et choisir **Modifier le titre**, puis la flèche. Dans **Diff**, contrôler le remplacement de Bonjour par Bienvenue. Ouvrir **Aperçu**, puis **Annuler par revert**. La nouvelle branche contient un commit inverse. Les données persistent dans .kodo/demo.
+Ouvrir http://localhost:3000. Ne jamais exposer ce mode sur un réseau.
 
-La démo utilise SQLite, un dépôt Git local et la syntaxe déterministe « Remplace X par Y ». Elle ne lance aucun code provenant du dépôt. Les utilisateurs partagent une identité de test. Ne jamais exposer ce mode sur un réseau.
-
-## Configurer le pilote
-
-1. Installer les dépendances complètes avec `pip install -r requirements-worker.txt`. Préparer une machine Linux dédiée au worker avec Git et un moteur Docker isolé, idéalement rootless. Le worker conserve les dépôts. L’API et le worker partagent la base et la file. Les conteneurs de tests ne reçoivent ni socket ni répertoire Git.
-2. Partir de [.env.example](.env.example). Exporter la configuration avant le démarrage via un gestionnaire de secrets. Les scripts ne lisent pas automatiquement ce fichier. Garder KODO_DEMO à 0. Fournir une base PostgreSQL Supabase dédiée avec TLS et un rôle privé autorisé à créer le schéma kodo. Ne pas exposer ce schéma via PostgREST. Créer les comptes Supabase Auth par invitation. L’API vérifie chaque jeton auprès de Supabase et contrôle le propriétaire des missions.
-3. Démarrer Redis privé avec persistance AOF. Pour un essai local, utiliser `docker compose -f infra/compose.yaml up -d` et REDIS_URL=redis://127.0.0.1:6379/0. En production, utiliser TLS et des ACL. La file Redis réveille le worker, PostgreSQL conserve les états et permet de récupérer un réveil perdu.
-4. Créer une GitHub App privée, installée uniquement sur le dépôt de test. Accorder Contents et Pull requests en lecture/écriture, Metadata en lecture et éventuellement Deployments en lecture. Interdire le contournement des protections, exiger les vérifications CI et les revues, activer squash merge. Monter la clé PEM chiffrée et sa phrase secrète séparément. Associer dans PROJECTS l’identifiant d’installation, les UUID Supabase autorisés et les branches. Retirer immédiatement les accès révoqués. La connexion est administrée côté serveur.
-5. Pour un dépôt Python simple, construire une image sans contexte de code par `docker build -t kodo-python:local - < infra/Dockerfile.python`. Adapter l’image aux dépendances du projet et la figer par digest. Les quatre commandes de contrôle viennent exclusivement de PROJECTS. Chacune démarre dans un conteneur neuf hors réseau. Les dépendances doivent être disponibles dans l’image. Conserver des tests d’acceptation externes immuables dans l’image pour les changements à haut risque.
-6. Installer localement un modèle Ollama compatible chat et JSON. Déclarer son identifiant dans MODELS. EMBED_MODEL active le classement sémantique local sur 32 fichiers présélectionnés. Définir les plafonds rpm, context_bytes, max_calls et seconds. Trois tentatives de correction au maximum. Le quota est de 30 créations par utilisateur et par heure. Le bouton Arrêter est coopératif entre les appels et pendant les contrôles.
-7. Pour démarrer les services, lancer séparément les commandes suivantes à la racine. Terminer TLS devant FastAPI, désactiver la mise en tampon SSE et définir WEB_ORIGIN exactement. Sur Vercel, conserver la racine du dépôt et suivre [la configuration multiservice](docs/services.md). Ne jamais utiliser un préfixe public pour une clé serveur.
+## Tests
 
 ```sh
-python -m uvicorn server.api:app --host 127.0.0.1 --port 8000
-python -m server.worker
+pip install -r requirements.txt pytest ruff
+ruff check server tests
+TEST_DATABASE_URL=postgresql://… TEST_REDIS_URL=redis://… python -m pytest -q
 npm run build --prefix web
-KODO_LOCAL_API=http://127.0.0.1:8000 npm run start --prefix web
+cd web && npx playwright install && npm run test:ui
 ```
 
-## Fournisseurs et confidentialité
+Utiliser une base et un Redis jetables. Sans ces deux variables, les tests d’intégration sont ignorés ; sans Docker, ceux du conteneur aussi.
 
-Les projets sont locaux par défaut. Le worker emploie le SDK OpenHands pour les appels, puis applique des changements structurés à ancres uniques. Les rôles Architect et Designer produisent des conseils selon la mission. Developer propose les modifications. QA peut vérifier les critères après les contrôles. Exploration, contrôle de sécurité et publication sont des étapes déterministes.
+## Documentation
 
-- Lancer `python -m server.gateway` pour relever les domaines du catalogue, interroger les identifiants disponibles et tester les alias configurés sur une tâche synthétique. Le rapport se trouve dans KODO_HOME/registry.json. La découverte ne donne aucun droit de transmettre du code.
-- Pour la passerelle, installer séparément le proxy LiteLLM communautaire et lancer `litellm --config infra/litellm.yaml` avec OLLAMA_BASE et LITELLM_MASTER_KEY. Utiliser une URL LITELLM_URL terminée par /v1. Déclarer les alias dans MODELS avec leur id et leur indicateur free vérifié. Affecter seulement les alias autorisés à models et fallback dans PROJECTS.
-- Pour un projet explicitement non confidentiel, local=false autorise les modèles distants sélectionnés. public_files doit associer chaque chemin public à l’empreinte SHA-256 exacte de son contenu UTF-8 normalisé. Les fichiers modifiés cessent d’être transmissibles dès que leur empreinte change. Les pièces jointes et les journaux détaillés restent locaux. Le texte de la demande est communiqué au fournisseur choisi. Ne jamais y placer de secret. Le filtrage par motifs ne détecte pas toutes les formes de secrets.
-- Les modèles payants exigent simultanément FREE_ONLY=false et une autorisation nominative dans paid et models. Aucune découverte ne garantit un tarif. Prévoir des plafonds côté fournisseur et proscrire les routes payantes internes au proxy gratuit.
-
-## Publication et reprise
-
-La revue humaine est requise pour chaque publication distante. Le worker vérifie l’arbre Git approuvé, effectue un commit, pousse uniquement kodo/ID et crée la PR. Aucun force push. L’option merge autorise une demande manuelle. L’option supplémentaire auto_merge affiche un choix distinct à confirmer pour la mission. Une tentative unique exige une branche protégée, une base inchangée, le SHA attendu et un état GitHub clean. Si les contrôles sont encore en attente, la PR reste ouverte. Le bouton de vérification lit le dernier statut GitHub Deployments du SHA, si disponible.
-
-Après une fusion effectuée par Kodo, le rollback crée une nouvelle demande de revert à contrôler. En cas d’interruption pendant la publication, vérifier la branche et la PR distantes avant toute relance. Les espaces de travail et les événements sont conservés. Configurer une politique de rétention, des sauvegardes chiffrées et une supervision du worker avant d’ouvrir le service à des utilisateurs tiers.
+- [Architecture](docs/architecture.md)
+- [Configuration et variables](docs/configuration.md)
+- [Déploiement et worker](docs/deployment.md)
+- [Sécurité](docs/security.md)
+- [Preuves et limites](docs/verification.md)
+- [Journal des versions](CHANGELOG.md)

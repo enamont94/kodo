@@ -1,10 +1,7 @@
-import base64
-import time
-
 import httpx
 import pytest
 
-from server import inspection, scm, store, worker
+from server import api, scm, store
 
 
 @pytest.fixture
@@ -20,16 +17,6 @@ def job(tmp_path, monkeypatch):
             ),
         )
     )
-
-
-def test_fresh_runner_restores_approved_tree(job):
-    path = store.root() / "original"
-    scm.clone(job, {}, path)
-    worker.checks.patch(path, [dict(path="index.html", old="Bonjour", new="Salut")])
-    worker.checks.review(path, job)
-    job["state"] = "publishing"
-    assert worker.task(job, {}) == "pushed"
-    assert scm.git(path, "ls-remote", "origin", job["head"]).startswith(job["sha"])
 
 
 def test_dispatch_scoped(monkeypatch):
@@ -58,93 +45,37 @@ def test_dispatch_scoped(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize(
-    "age,run,expected",
-    [(1, 12, False), (12, 12, True), (240, None, False), (301, None, True)],
-)
-def test_bounded_watch(monkeypatch, age, run, expected):
+class Redis(dict):
+    def set(self, k, v, nx=False, ex=None):
+        if nx and k in self:
+            return False
+        self[k] = v
+        return True
+
+    def rpush(self, *a):
+        pass
+
+
+@pytest.mark.parametrize("error", [None, OSError("down")])
+def test_actions_dispatch_once_a_minute_else_direct(monkeypatch, error):
+    q, calls, logs = Redis(), [], []
+
+    def start():
+        calls.append(1)
+        if error:
+            raise error
+
+    monkeypatch.setattr(store, "queue", lambda: q)
+    monkeypatch.setattr(store, "trace", lambda *a, **k: None)
+    monkeypatch.setattr(store, "event", lambda i, m: logs.append(m))
+    monkeypatch.setattr(scm, "dispatch", start)
+    assert store.dispatch("a") is (error is None)
+    assert store.dispatch("b") and calls == [1]
+    assert bool(logs) == bool(error)
+
+
+def test_persistent_worker_takes_precedence(monkeypatch):
     monkeypatch.delenv("KODO_DEMO", raising=False)
-    monkeypatch.setenv("KODO_RUNNER", "github")
-    monkeypatch.setattr(store, "last_beat", lambda: 0)
-
-    class Redis:
-        def set(self, *args, **kwargs):
-            return True
-
-    monkeypatch.setattr(store, "queue", Redis)
-    calls = []
-    monkeypatch.setattr(scm, "run_status", lambda run: "failure")
-    monkeypatch.setattr(store, "worker_failure", lambda j, r: calls.append(r))
-    store.monitor(
-        {"state": "queued", "_updated": time.time() - age},
-        [dict(id="dispatch", run=run, status="pending")],
-    )
-    assert bool(calls) == expected
-
-
-def test_late_failure_cannot_override_claim(job):
-    stale = dict(job)
-    assert store.change(job, "running")
-    store.worker_failure(stale, "timeout")
-    assert store.get(job["id"])["state"] == "running"
-
-
-def test_recoverable_dispatch_error(job):
-    store.worker_failure(job, "run failed")
-    assert store.get(job["id"])["worker_error"] == "run failed"
-    assert job["state"] == "failed"
-    worker.run(job["id"])
-    assert store.get(job["id"])["state"] == "failed"
-
-
-def test_independent_worker_preempts_dispatch(monkeypatch):
-    monkeypatch.delenv("KODO_DEMO", raising=False)
-    monkeypatch.setenv("KODO_RUNNER", "github")
-    jobs = []
-
-    class Redis:
-        def get(self, k):
-            return k == "kodo:persistent-worker"
-
-        def rpush(self, k, v):
-            jobs.append(v)
-
-    monkeypatch.setattr(store, "queue", Redis)
-    monkeypatch.setattr(scm, "dispatch", lambda: pytest.fail("duplicate dispatch"))
-    store.wake("abc")
-    assert jobs == ["abc"]
-
-
-def test_inspection_is_read_only():
-    def handle(request):
-        assert request.method == "GET"
-        path = request.url.path
-        if path.endswith("commits/main"):
-            body = {"sha": "base", "commit": {"tree": {"sha": "abc"}}}
-        elif path.endswith("trees/abc"):
-            body = {
-                "tree": [
-                    dict(path=p, type="blob", size=20, mode="100644", sha=str(i))
-                    for i, p in enumerate(
-                        ["index.html", "server.py", ".env", "tests/a.py"]
-                    )
-                ]
-            }
-        else:
-            assert path.endswith(("/blobs/0", "/blobs/1"))
-            data = b"Bonjour\n" if path.endswith("0") else b"password = restricted"
-            body = {"content": base64.b64encode(data).decode()}
-        return httpx.Response(200, json=body)
-
-    with httpx.Client(
-        base_url="https://api.github.com/repos/a/b/",
-        transport=httpx.MockTransport(handle),
-    ) as client:
-        sha, files = inspection.sources(client, "main", "Bonjour")
-    assert sha == "base" and files == {"index.html": "Bonjour\n"}
-    assert "+Salut" in inspection.draft(
-        "Remplace Bonjour par Salut dans index.html", files
-    )
-    assert not inspection.draft(
-        "Remplace Bonjour par Salut dans index.html", {"index.html": "Bonjour Bonjour"}
-    )
+    monkeypatch.setattr(store, "queue", lambda: Redis({"kodo:persistent-worker": 1}))
+    monkeypatch.setattr(api.worker, "pump", lambda **k: pytest.fail("second runner"))
+    assert api.launch("a") is None

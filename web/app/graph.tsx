@@ -1,55 +1,84 @@
 "use client";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ReactFlow,
   Background,
   Controls,
   Handle,
+  Panel,
   Position,
+  ReactFlow,
+  type Edge,
+  type Node,
+  type ReactFlowInstance,
 } from "@xyflow/react";
-import {
-  Database,
-  GitBranch,
-  Box,
-  FileCode,
-  ShieldCheck,
-  Cpu,
-  Check,
-  FlaskConical,
-  Radio,
-  Plug,
-  Cloud,
-  Workflow,
-} from "lucide-react";
-import { useState } from "react";
-import { labels, type Step } from "./types";
-const icons: Record<string, typeof Box> = {
-  database: Database,
-  agent: Cpu,
-  model: Cpu,
-  file: FileCode,
-  security: ShieldCheck,
-  repository: GitBranch,
-  git: GitBranch,
-  test: FlaskConical,
-  status: Check,
-  api: Radio,
-  service: Plug,
-  deployment: Cloud,
-};
-function Card({ data }: { data: { step: Step } }) {
-  const s = data.step,
-    Icon = icons[s.kind] || Workflow;
+import { LocateFixed, X } from "lucide-react";
+import { StepDetail, StepState, stepIcon, stepName } from "./activity";
+import { duration } from "./format";
+import type { Step } from "./types";
+
+const W = 232,
+  H = 50,
+  GAP_X = 24,
+  GAP_Y = 30;
+type StepNode = Node<{ step: Step; selected: boolean }>;
+function Card({ data: { step, selected } }: { data: StepNode["data"] }) {
+  const Icon = stepIcon(step.kind);
   return (
-    <div className={"step " + s.status}>
-      <Handle type="target" position={Position.Top} />
-      <Icon />
-      <span>{labels[s.label] || s.label}</span>
-      <i />
-      <Handle type="source" position={Position.Bottom} />
-    </div>
+    <button
+      type="button"
+      className={"step " + step.status}
+      aria-expanded={selected}
+    >
+      <Handle type="target" position={Position.Top} isConnectable={false} />
+      <Icon className="kind" aria-hidden="true" />
+      <span>{stepName(step)}</span>
+      {step.duration != null && <small>{duration(step.duration)}</small>}
+      <StepState status={step.status} />
+      <Handle type="source" position={Position.Bottom} isConnectable={false} />
+    </button>
   );
 }
 const nodeTypes = { card: Card };
+
+/** Layered layout from the real dependencies; parallel branches sit side by side. */
+export function layout(steps: Step[]) {
+  const level = new Map<string, number>();
+  const x = new Map<string, number>();
+  const rows: Step[][] = [];
+  for (const s of steps) {
+    // Only earlier steps count, so an unexpected cycle cannot loop.
+    const parents = s.depends.filter((d) => level.has(d));
+    const row = parents.length
+      ? 1 + Math.max(...parents.map((d) => level.get(d)!))
+      : 0;
+    level.set(s.id, row);
+    (rows[row] ||= []).push(s);
+  }
+  rows.forEach((row) => {
+    const wish = (s: Step) => {
+      const known = s.depends.filter((d) => x.has(d)).map((d) => x.get(d)!);
+      return known.length ? known.reduce((a, b) => a + b) / known.length : 0;
+    };
+    const wished = row
+      .map((s) => ({ s, want: wish(s) }))
+      .sort((a, b) => a.want - b.want);
+    let next = -Infinity;
+    const placed = wished.map(({ want }) => {
+      const at = Math.max(want, next);
+      next = at + W + GAP_X;
+      return at;
+    });
+    const drift =
+      placed.reduce((a, at, i) => a + at - wished[i].want, 0) / placed.length;
+    wished.forEach(({ s }, i) => x.set(s.id, placed[i] - drift));
+  });
+  return new Map(
+    steps.map((s) => [
+      s.id,
+      { x: x.get(s.id)!, y: level.get(s.id)! * (H + GAP_Y) },
+    ]),
+  );
+}
 export default function Graph({
   steps,
   light,
@@ -58,65 +87,112 @@ export default function Graph({
   light: boolean;
 }) {
   const [selected, pick] = useState("");
-  const current = steps.find((s) => s.id === selected) || steps.at(-1);
-  const nodes = steps.map((s, i) => ({
-    id: s.id,
-    type: "card",
-    width: 238,
-    height: 46,
-    position: { x: 0, y: i * 69 },
-    data: { step: s },
-  }));
-  const edges = steps.flatMap((s) =>
-    s.depends.map((d) => ({
-      source: d,
-      target: s.id,
-      id: d + s.id,
-      animated: s.status === "running",
-      style: {
-        stroke: s.status === "running" ? "#ff6500" : "#777",
-        strokeWidth: 1.6,
-      },
-    })),
+  const [flow, setFlow] = useState<ReactFlowInstance<StepNode>>();
+  const closer = useRef<HTMLButtonElement>(null);
+  const place = useMemo(() => layout(steps), [steps]);
+  const current = steps.find((s) => s.id === selected);
+  const nodes: StepNode[] = useMemo(
+    () =>
+      steps.map((s) => ({
+        id: s.id,
+        type: "card",
+        width: W,
+        height: H,
+        position: place.get(s.id)!,
+        data: { step: s, selected: s.id === selected },
+      })),
+    [steps, place, selected],
   );
+  const edges: Edge[] = useMemo(
+    () =>
+      steps.flatMap((s) =>
+        s.depends
+          .filter((d) => place.has(d))
+          .map((d) => ({
+            id: d + ">" + s.id,
+            source: d,
+            target: s.id,
+            animated: s.status === "running",
+            style: {
+              stroke: s.status === "running" ? "#ff6500" : "var(--line-strong)",
+              strokeWidth: 1.6,
+            },
+          })),
+      ),
+    [steps, place],
+  );
+  useEffect(() => {
+    if (selected) closer.current?.focus({ preventScroll: true });
+  }, [selected]);
+  function latest(duration = 300) {
+    const last = steps.findLast((s) => s.status === "running") || steps.at(-1);
+    const at = last && place.get(last.id);
+    if (at) flow?.setCenter(at.x + W / 2, at.y, { zoom: 0.95, duration });
+  }
+  if (!steps.length)
+    return (
+      <p className="empty">Le graphe apparaîtra avec la première étape.</p>
+    );
   return (
     <div className="graph">
-      <div className="flow">
-        <ReactFlow
-          key={nodes.length}
-          nodes={nodes}
-          edges={edges}
-          nodeTypes={nodeTypes}
-          colorMode={light ? "light" : "dark"}
-          fitView
-          fitViewOptions={{ padding: 0.13, maxZoom: 1.1 }}
-          minZoom={0.25}
-          nodesDraggable={false}
-          nodesConnectable={false}
-          onNodeClick={(_, n) => pick(n.id)}
-        >
-          <Background gap={18} size={1} />
-          <Controls showInteractive={false} />
-        </ReactFlow>
-      </div>
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={nodeTypes}
+        colorMode={light ? "light" : "dark"}
+        onInit={(instance) => {
+          setFlow(instance);
+          // Open on the whole graph, but never too small to read. Afterwards the
+          // viewport belongs to the user: new steps do not move it.
+          instance.fitView({ padding: 0.1, minZoom: 0.62, maxZoom: 1 });
+        }}
+        minZoom={0.15}
+        maxZoom={1.8}
+        nodesDraggable={false}
+        nodesConnectable={false}
+        nodesFocusable={false}
+        edgesFocusable={false}
+        elementsSelectable={false}
+        onNodeClick={(_, n) => pick(n.id)}
+        onPaneClick={() => pick("")}
+      >
+        <Background gap={20} size={1} />
+        <Controls
+          showInteractive={false}
+          position="bottom-left"
+          aria-label="Commandes du graphe"
+        />
+        <Panel position="top-right">
+          <button type="button" className="locate" onClick={() => latest()}>
+            <LocateFixed /> Dernière étape
+          </button>
+        </Panel>
+      </ReactFlow>
       {current && (
-        <section className="details">
-          <div className="flex items-center justify-between">
-            <b>{labels[current.label] || current.label}</b>
-            <small>{labels[current.status]}</small>
+        <section
+          className="nodeSheet"
+          role="dialog"
+          aria-label={"Étape : " + stepName(current)}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            e.stopPropagation();
+            pick("");
+          }}
+        >
+          <div className="nodeHead">
+            <StepState status={current.status} />
+            <strong>{stepName(current)}</strong>
+            <button
+              type="button"
+              ref={closer}
+              className="iconBtn"
+              aria-label="Fermer le détail"
+              onClick={() => pick("")}
+            >
+              <X />
+            </button>
           </div>
-          <p>
-            {new Date(current.start).toLocaleTimeString("fr-FR")}{" "}
-            {current.duration != null && " · " + current.duration + " ms"}
-          </p>
-          {current.depends.map((d) => (
-            <p key={d}>Après {steps.find((s) => s.id === d)?.label}</p>
-          ))}
-          {[current.source, current.proof, current.error]
-            .filter(Boolean)
-            .map((v, i) => (
-              <code key={i}>{v}</code>
-            ))}
+          <StepDetail step={current} steps={steps} />
         </section>
       )}
     </div>

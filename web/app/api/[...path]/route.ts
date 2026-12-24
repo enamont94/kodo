@@ -1,10 +1,14 @@
 import type { NextRequest } from "next/server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// Mission events stream for minutes: do not let the platform cut them early.
+export const maxDuration = 300;
 const routes: Record<string, RegExp> = {
-  GET: /^(studio|health|status|jobs\/[a-f0-9]{32}(\/(events|files))?)$/,
-  POST: /^(jobs|push|capture|connections|hooks\/[a-zA-Z0-9_-]+|jobs\/[a-f0-9]{32}\/(approve|approve_auto|merge|deployment|rollback|inspect|retry|stop|pause|resume))$/,
+  // cron and tick are server-to-server: FastAPI checks their Authorization.
+  GET: /^(studio|health|status|cron|integrations|repos\/(branches|tree|file)|jobs\/[a-f0-9]{32}(\/(events|files))?)$/,
+  POST: /^(jobs|push|capture|connections|consent|tick|hooks\/[a-zA-Z0-9_-]+|jobs\/[a-f0-9]{32}\/(approve|approve_auto|merge|rollback|retry|stop|pause|resume|refresh|close))$/,
 };
+const params = new Set(["repo", "branch", "path", "q", "semantic"]);
 async function forward(
   req: NextRequest,
   ctx: { params: Promise<{ path: string[] }> },
@@ -26,7 +30,8 @@ async function forward(
       { status: 503 },
     );
   const target = new URL(path, root.replace(/\/?$/, "/"));
-  target.search = req.nextUrl.search;
+  for (const [key, value] of req.nextUrl.searchParams)
+    if (params.has(key)) target.searchParams.append(key, value);
   const headers = new Headers();
   for (const key of [
     "authorization",

@@ -18,7 +18,7 @@ apt-get update -qq
 apt-get install -y -qq docker.io docker-compose-v2 git python3-jwt python3-cryptography >/dev/null
 systemctl enable --now docker >/dev/null
 
-install -d -m 700 "$CONF" /srv/kodo
+install -d -m 700 "$CONF"
 
 if [ ! -s "$CONF/kodo-app.pem" ]; then
   echo
@@ -35,20 +35,16 @@ if [ ! -s "$CONF/worker.env" ]; then
   echo "== Secrets (rien ne s'affiche pendant la saisie)"
   read -rsp "DATABASE_URL (pooler Supabase, & encodé en %26) : " DATABASE_URL; echo
   read -rsp "REDIS_URL (rediss://...) : " REDIS_URL; echo
-  read -rsp "LITELLM_KEY (clé OpenRouter) : " LITELLM_KEY; echo
+  read -rsp "GEMINI_API_KEY (Google AI Studio, projet sans facturation) : " GEMINI_API_KEY; echo
   umask 077
   cat > "$CONF/worker.env" <<ENV
 DATABASE_URL=$DATABASE_URL
 REDIS_URL=$REDIS_URL
-LITELLM_URL=https://openrouter.ai/api/v1
-LITELLM_KEY=$LITELLM_KEY
+GEMINI_API_KEY=$GEMINI_API_KEY
 GITHUB_APP_ID=$APP_ID
 FREE_ONLY=true
-OPENHANDS_SUPPRESS_BANNER=1
-MODELS={"Qwen Coder":{"id":"qwen/qwen3-coder:free","free":true,"rpm":10,"context_bytes":16000}}
-PROJECTS={"enamont94/kodo":{"users":["aae671df-3207-4ee1-b2a2-82dfe0e489ca"],"installation":$INSTALLATION,"branches":["main"],"local":false,"models":["Qwen Coder"],"merge":false,"auto_merge":false,"deployments":false,"max_calls":12,"seconds":600,"image":"python:3.12-slim","checks":{"lint":"python -m compileall -q server tests","typecheck":"python -m py_compile server/api.py server/worker.py server/store.py","test":"python -m tabnanny -q server tests","build":"python -m compileall -q ."}}}
 ENV
-  echo "Configuration écrite dans $CONF/worker.env (modifiable, garder PROJECTS et MODELS identiques à Vercel)."
+  echo "Configuration écrite dans $CONF/worker.env (les projets viennent de kodo.json)."
 fi
 chmod 600 "$CONF/worker.env"
 
@@ -83,10 +79,10 @@ fi
 unset TOKEN AUTH
 
 echo
-echo "== Image des contrôles et démarrage du worker"
-docker pull -q python:3.12-slim >/dev/null
+echo "== Image des missions et démarrage du worker"
+docker build -q -t kodo-runner:local - < "$SRC/infra/Dockerfile.runner" >/dev/null
 docker compose -f "$SRC/infra/worker/compose.yaml" up -d --build
 
 echo
 echo "Worker démarré. Logs :  docker compose -f $SRC/infra/worker/compose.yaml logs -f"
-echo "Sur l'écran Connexion de Kodo, cliquer « Vérifier » : « Worker Docker » doit passer à Actif."
+echo "Sur l'écran Connexion de Kodo, cliquer « Vérifier » : le runtime doit indiquer « Worker Docker »."

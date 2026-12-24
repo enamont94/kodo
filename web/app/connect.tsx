@@ -11,11 +11,21 @@ import {
   LogOut,
 } from "lucide-react";
 import { Button } from "./button";
+import { Mark } from "./mark";
 import type { Status } from "./types";
 
 const where: Record<string, string> = {
   app: "API",
   worker: "Worker",
+};
+
+const errors: Record<string, string> = {
+  invalid_credentials: "E-mail ou mot de passe incorrect.",
+  email_not_confirmed: "Confirmez votre e-mail avant de vous connecter.",
+  user_already_exists: "Un compte existe déjà avec cet e-mail.",
+  signup_disabled: "La création de compte est désactivée.",
+  weak_password: "Mot de passe trop faible.",
+  over_request_rate_limit: "Trop d’essais. Réessayez dans quelques minutes.",
 };
 
 /** Start screen: connection status of every service, then sign-in. */
@@ -52,7 +62,7 @@ export function Connect({
       ? await client.auth.signUp(creds)
       : await client.auth.signInWithPassword(creds);
     setBusy(false);
-    if (error) setMsg(error.message);
+    if (error) setMsg(errors[error.code || ""] || error.message);
     else if (signup && !data.session)
       setMsg("Compte créé. Confirmez votre e-mail puis connectez-vous.");
   }
@@ -60,9 +70,9 @@ export function Connect({
   return (
     <section className="connect" aria-labelledby="connect-title">
       <div className="connectCard">
-        <span className="mark" />
+        <Mark size={40} />
         <h1 id="connect-title">Connexion</h1>
-        <p className="muted">
+        <p className="hint">
           {status
             ? status.demo
               ? "Espace local de démonstration · aucun compte requis."
@@ -77,7 +87,7 @@ export function Connect({
               <span>Interrogation du serveur Kodo</span>
             </li>
           )}
-          {!status && error && (
+          {error && (
             <li className="ko">
               <CircleAlert />
               <span>
@@ -92,7 +102,13 @@ export function Connect({
               className={c.ok ? "ok" : c.required ? "ko" : "opt"}
               data-check={c.id}
             >
-              {c.ok ? <Check /> : c.required ? <CircleAlert /> : <CircleDashed />}
+              {c.ok ? (
+                <Check />
+              ) : c.required ? (
+                <CircleAlert />
+              ) : (
+                <CircleDashed />
+              )}
               <span>
                 <b>{c.label}</b>
                 <small>{c.detail}</small>
@@ -104,14 +120,24 @@ export function Connect({
 
         {needsLogin && (
           <form
-            className="login inline"
+            className="login"
             onSubmit={(e) => {
               e.preventDefault();
               submit(new FormData(e.currentTarget));
             }}
           >
-            <input name="email" placeholder="E-mail" type="email" required autoComplete="email" />
             <input
+              name="email"
+              className="field"
+              aria-label="E-mail"
+              placeholder="E-mail"
+              type="email"
+              required
+              autoComplete="email"
+            />
+            <input
+              className="field"
+              aria-label="Mot de passe"
               name="password"
               placeholder="Mot de passe"
               type="password"
@@ -119,11 +145,15 @@ export function Connect({
               required
               autoComplete={signup ? "new-password" : "current-password"}
             />
-            <Button disabled={busy}>
-              {busy && <LoaderCircle className="spin" size={15} />}
+            <Button type="submit" disabled={busy}>
+              {busy && <LoaderCircle className="spin" />}
               {signup ? "Créer le compte" : "Se connecter"}
             </Button>
-            <button type="button" className="link" onClick={() => setSignup(!signup)}>
+            <button
+              type="button"
+              className="link"
+              onClick={() => setSignup(!signup)}
+            >
               {signup ? "J’ai déjà un compte" : "Créer un compte"}
             </button>
             {msg && <p role="status">{msg}</p>}
@@ -138,24 +168,25 @@ export function Connect({
               className="link"
               onClick={() => client?.auth.signOut()}
             >
-              <LogOut size={13} /> Se déconnecter
+              <LogOut /> Se déconnecter
             </button>
           </p>
         )}
 
         {status && !status.ready && (
           <p className="hint">
-            Ajoutez les variables manquantes dans Vercel → Settings →
-            Environment Variables, puis redéployez.
+            Kodo ne peut pas démarrer tant que les services requis ci-dessus ne
+            répondent pas. Les variables se règlent dans Vercel › Settings ›
+            Environment Variables, puis il faut redéployer.
           </p>
         )}
 
         <div className="row">
           <Button variant="outline" type="button" onClick={retry}>
-            <RefreshCw size={15} /> Vérifier
+            <RefreshCw /> Vérifier
           </Button>
           <Button type="button" disabled={!canEnter} onClick={enter}>
-            Entrer dans le studio <ArrowRight size={15} />
+            Entrer dans le studio <ArrowRight />
           </Button>
         </div>
       </div>

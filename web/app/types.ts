@@ -1,15 +1,19 @@
 export type Step = {
   id: string;
+  kind: string;
   label: string;
   status: string;
-  kind: string;
   start: number;
   at: number;
   duration?: number;
-  source?: string;
-  proof?: string;
-  error?: string;
   depends: string[];
+  input?: string;
+  output?: string;
+  files?: string[];
+  proof?: string;
+  source?: string;
+  error?: string;
+  run_id?: string | number;
 };
 export type Summary = {
   id: string;
@@ -17,28 +21,51 @@ export type Summary = {
   branch: string;
   prompt: string;
   state: string;
+  updated?: number;
+};
+export type FileChange = {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+};
+export type Tests = { status: string; detail?: string };
+export type PrStatus = {
+  state?: string;
+  mergeable?: boolean | string | null;
+  checks?: string | null;
+  detail?: string;
+  deployment?: string | null;
 };
 export type Job = Summary & {
-  model: string;
-  thread?: { prompt: string; answer: string; sha?: string }[];
-  steps: Step[];
-  events: [number, string][];
-  preview?: string;
+  phase?: string;
+  wait_reason?: string;
+  resume_at?: number;
   answer?: string;
+  plan?: { text: string; done: boolean }[];
   diff?: string;
-  attempt?: number;
-  tokens?: number;
-  direct?: boolean;
-  provider?: string;
-  workflow?: string;
-  worker_error?: string;
-  inspection?: string;
-  can_inspect?: boolean;
+  files?: FileChange[];
+  tests?: Tests;
   url?: string;
+  pr?: number | string;
   sha?: string;
-  deployment?: string;
   head?: string;
+  /** Commit the work started from. The target is always `branch`. */
+  base?: string;
+  provider?: string;
+  tokens?: number;
+  calls?: number;
+  pr_status?: PrStatus | null;
+  thread?: { prompt: string; answer?: string; sha?: string }[];
+  events?: [number, string][];
+  steps?: Step[];
   rollback?: string;
+  workflow?: string;
+  error?: string;
+  preview?: string;
+  parent?: string;
+  attempt?: number;
+  merged_sha?: string;
 };
 export type Connection = {
   name: string;
@@ -47,62 +74,35 @@ export type Connection = {
   tools: Record<string, { fields: string[] }>;
 };
 export type Project = {
-  models: string[];
   branches: string[];
+  shared: boolean;
+  can_run: boolean;
   merge: boolean;
   auto: boolean;
-  context: Record<string, unknown>;
   connections: Connection[];
+  context?: Record<string, unknown>;
+  models?: string[];
 };
 export type Studio = {
-  projects: Record<string, Project>;
   demo: boolean;
-  semantic: boolean;
-  history: Summary[];
-  remaining: number | null;
   push: string;
   subscribed: boolean;
+  semantic: boolean;
   free: boolean;
+  remaining: number | null;
+  quota?: { used: number; limit: number } | null;
+  runtime?: { mode: string; executes: boolean; detail: string };
   github_app?: string;
+  projects: Record<string, Project>;
+  history: Summary[];
 };
-export const labels: Record<string, string> = {
-  analyzing: "Analyse directe en cours",
-  draft: "Brouillon sans tests",
-  queued: "En attente",
-  running: "En cours",
-  review: "À approuver",
-  approved: "Approuvée",
-  publishing: "Publication",
-  pr_open: "PR ouverte",
-  pushed: "Branche locale publiée",
-  failed: "Échec",
-  stopped: "Arrêtée",
-  paused: "En pause",
-  pausing: "Pause demandée",
-  resuming: "Reprise",
-  interrupted: "Interrompue",
-  answered: "Réponse disponible",
-  merged: "Fusionnée",
-  merging: "Fusion",
-  merge_requested: "Fusion demandée",
-  waiting: "À approuver",
-  pending: "En attente",
-  completed: "Terminé",
-  retrying: "Nouvel essai",
-  cancelled: "Annulé",
+export type Integration = {
+  id: string;
+  label: string;
+  state: string;
+  detail: string;
+  checked: number;
 };
-export const active = (state: string) =>
-  [
-    "analyzing",
-    "queued",
-    "running",
-    "approved",
-    "publishing",
-    "merge_requested",
-    "merging",
-    "resuming",
-    "pausing",
-  ].includes(state);
 export type Check = {
   id: string;
   label: string;
@@ -119,3 +119,62 @@ export type Status = {
   auth: { url: string; anon_key: string } | null;
   checks: Check[];
 };
+
+/** Mission states, step statuses and a few server keys, in French. */
+export const labels: Record<string, string> = {
+  analyzing: "Analyse en cours",
+  draft: "Brouillon sans tests",
+  queued: "En file d’attente",
+  running: "En cours",
+  review: "À valider",
+  approved: "Approuvée",
+  publishing: "Publication en cours",
+  pr_open: "PR ouverte",
+  pushed: "Publiée en local",
+  failed: "Échec",
+  stopped: "Arrêtée",
+  paused: "En pause",
+  pausing: "Pause demandée",
+  resuming: "Reprise en cours",
+  interrupted: "Interrompue",
+  answered: "Répondu",
+  merged: "Fusionnée",
+  merging: "Fusion en cours",
+  merge_requested: "Fusion demandée",
+  closed: "PR fermée",
+  waiting: "En attente",
+  pending: "En attente",
+  completed: "Terminé",
+  retrying: "Nouvel essai",
+  cancelled: "Annulé",
+};
+export const phases: Record<string, string> = {
+  planning: "Planification",
+  running: "Écriture du code",
+  testing: "Exécution des tests",
+  fixing: "Correction après tests",
+};
+const running = new Set([
+  "analyzing",
+  "queued",
+  "running",
+  "approved",
+  "publishing",
+  "merge_requested",
+  "merging",
+  "resuming",
+  "pausing",
+]);
+/** The server is working on the mission right now. */
+export const active = (state = "") => running.has(state);
+/** Paused by the server itself: it will restart without the user. */
+export const autoResumes = (job?: Job) =>
+  job?.state === "paused" && job.wait_reason === "quota";
+export type Tone = "run" | "wait" | "ok" | "bad" | "off";
+export function tone(state: string): Tone {
+  if (active(state)) return "run";
+  if (["review", "paused"].includes(state)) return "wait";
+  if (["failed", "interrupted"].includes(state)) return "bad";
+  if (["pr_open", "merged", "pushed", "answered"].includes(state)) return "ok";
+  return "off";
+}

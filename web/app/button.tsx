@@ -1,24 +1,37 @@
-import { Slot } from "@radix-ui/react-slot";
-import { cva, type VariantProps } from "class-variance-authority";
-import { twMerge } from "tailwind-merge";
-const variants = cva(
-  "inline-flex items-center justify-center gap-2 rounded-xl transition-colors disabled:opacity-40 disabled:pointer-events-none",
-  {
-    variants: {
-      variant: { default: "primary", ghost: "ghost", outline: "outlineButton" },
-    },
-    defaultVariants: { variant: "default" },
-  },
-);
+const styles = {
+  primary: "btn btnPrimary",
+  outline: "btn btnOutline",
+  ghost: "btn btnGhost",
+  danger: "btn btnDanger",
+};
+export type Variant = keyof typeof styles;
 export function Button({
-  className,
-  variant,
-  asChild = false,
+  variant = "primary",
+  className = "",
+  type = "button",
   ...props
-}: React.ComponentProps<"button"> &
-  VariantProps<typeof variants> & { asChild?: boolean }) {
-  const Tag = asChild ? Slot : "button";
+}: React.ComponentProps<"button"> & { variant?: Variant }) {
   return (
-    <Tag className={twMerge(variants({ variant }), className)} {...props} />
+    <button
+      type={type}
+      className={styles[variant] + " " + className}
+      {...props}
+    />
+  );
+}
+/** Square icon-only button. The label is mandatory. */
+export function IconButton({
+  label,
+  className = "",
+  ...props
+}: React.ComponentProps<"button"> & { label: string }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      className={"iconBtn " + className}
+      {...props}
+    />
   );
 }

@@ -1,8 +1,12 @@
+import base64
 import io
+import json
 import os
 import subprocess
 from urllib.parse import urlsplit
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import HTTPException
 
 from . import gateway, store
@@ -39,41 +43,76 @@ def screenshot(raw):
         ) from None
 
 
+def vapid():
+    """Web Push key pair: from the environment, else generated once and stored
+    server-side (schema closed to PostgREST), so notifications need no setup."""
+    if os.getenv("VAPID_PRIVATE_KEY") and os.getenv("VAPID_PUBLIC"):
+        return {
+            "private": os.environ["VAPID_PRIVATE_KEY"],
+            "public": os.environ["VAPID_PUBLIC"],
+        }
+    pair = store.setting("system", "vapid")
+    if not pair:
+        key = ec.generate_private_key(ec.SECP256R1())
+        private = key.private_numbers().private_value.to_bytes(32, "big")
+        public = key.public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+        )
+        pair = {
+            k: base64.urlsafe_b64encode(v).decode().rstrip("=")
+            for k, v in (("private", private), ("public", public))
+        }
+        store.add_setting("system", "vapid", pair)
+        pair = store.setting("system", "vapid")  # another instance may have won
+    return pair
+
+
+def public_key():
+    return vapid()["public"]
+
+
 def subscribe(user, subscription):
-    if not os.getenv("VAPID_PRIVATE_FILE") or store.demo():
-        raise HTTPException(409, "Push non configuré")
+    if store.demo():
+        raise HTTPException(409, "Notifications indisponibles en démo")
     if subscription:
-        url = urlsplit(subscription.get("endpoint", ""))
+        url = urlsplit(str(subscription.get("endpoint", "")))
+        host = url.hostname or ""
         if (
             url.scheme != "https"
-            or url.netloc
-            not in {
-                "fcm.googleapis.com",
-                "updates.push.services.mozilla.com",
-                "web.push.apple.com",
-            }
-            or not subscription.get("keys", {}).get("auth")
+            or url.port
+            or url.username
+            or not (
+                host
+                in {
+                    "fcm.googleapis.com",
+                    "updates.push.services.mozilla.com",
+                    "web.push.apple.com",
+                }
+                or host.endswith(".notify.windows.com")
+            )
+            or not (subscription.get("keys") or {}).get("auth")
         ):
             raise HTTPException(422, "Service push non autorisé")
-    store.save_setting(user, "push", subscription)
+    store.save_setting(user, "push", subscription or None)
     return {"ok": True}
 
 
 def notify(j, state):
-    if not os.getenv("VAPID_PRIVATE_FILE"):
-        return
     try:
         sub = store.setting(j["owner"], "push")
         if sub:
-            import json
-
             from pywebpush import webpush
 
             webpush(
                 subscription_info=sub,
                 data=json.dumps({"id": j["id"], "state": state}),
-                vapid_private_key=os.environ["VAPID_PRIVATE_FILE"],
-                vapid_claims={"sub": os.environ["VAPID_SUBJECT"]},
+                vapid_private_key=vapid()["private"],
+                vapid_claims={
+                    "sub": os.getenv(
+                        "VAPID_SUBJECT", os.getenv("WEB_ORIGIN", "https://github.com")
+                    )
+                },
+                ttl=86400,
                 timeout=5,
             )
     except Exception:

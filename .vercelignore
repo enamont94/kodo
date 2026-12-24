@@ -9,3 +9,7 @@ web/test-results/
 docs/
 tests/
 .env*
+infra/
+.github/
+.claude/
+*.md

@@ -1,35 +1,93 @@
 "use client";
-import { useRef, useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { labels } from "./types";
-export default function Console({ events }: { events: [number, string][] }) {
+import { plain } from "./format";
+import { labels, type Job } from "./types";
+
+type Entry = { key: string; at: number; text: string };
+const dim = (s: string) => "\x1b[38;5;245m" + s + "\x1b[0m";
+const orange = (s: string) => "\x1b[38;5;208m" + s + "\x1b[0m";
+/** Events of the mission, plus commands really run and their output. */
+function entries(job: Job): Entry[] {
+  const seen = new Map<string, number>();
+  const events = (job.events || []).map(([at, msg]) => {
+    const base = at + "|" + msg;
+    const n = seen.get(base) || 0;
+    seen.set(base, n + 1);
+    return {
+      key: base + "|" + n,
+      at: at * 1000,
+      text:
+        dim(new Date(at * 1000).toLocaleTimeString("fr-FR")) +
+        "  " +
+        plain(labels[msg] || msg).replace(/\n/g, "\r\n          "),
+    };
+  });
+  const commands = (job.steps || [])
+    .filter(
+      (s) =>
+        ["command", "test"].includes(s.kind) &&
+        ["completed", "failed"].includes(s.status) &&
+        (s.input || s.output),
+    )
+    .map((s) => ({
+      key: s.id + "|" + s.status + "|" + s.at,
+      at: s.at || s.start,
+      text: [
+        orange("$ ") + plain(s.input || s.label).replace(/\n/g, "\r\n  "),
+        ...(s.output ? [plain(s.output).replace(/\n/g, "\r\n")] : []),
+        ...(s.error
+          ? [
+              "\x1b[38;5;203m" +
+                plain(s.error).replace(/\n/g, "\r\n") +
+                "\x1b[0m",
+            ]
+          : []),
+      ].join("\r\n"),
+    }));
+  return [...events, ...commands].sort((a, b) => a.at - b.at);
+}
+export default function Console({ job }: { job: Job }) {
   const host = useRef<HTMLDivElement>(null);
+  const term = useRef<Terminal>(undefined);
+  const written = useRef(new Set<string>());
   useEffect(() => {
-    const term = new Terminal({
+    const t = new Terminal({
       disableStdin: true,
       cursorInactiveStyle: "none",
       fontSize: 12,
-      lineHeight: 1.5,
-      theme: { background: "#101010", foreground: "#dfdfdf" },
+      lineHeight: 1.45,
+      scrollback: 5000,
+      theme: { background: "#141413", foreground: "#dededa" },
     });
     const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.open(host.current!);
+    t.loadAddon(fit);
+    t.open(host.current!);
     fit.fit();
-    const obs = new ResizeObserver(() => fit.fit());
-    obs.observe(host.current!);
-    for (const [time, msg] of events)
-      term.writeln(
-        "\x1b[38;5;208m" +
-          new Date(time * 1000).toLocaleTimeString("fr-FR") +
-          "\x1b[0m  " +
-          (labels[msg] || msg).replace(/[\x00-\x1f\x7f-\x9f]/g, " "),
-      );
+    const observer = new ResizeObserver(() => fit.fit());
+    observer.observe(host.current!);
+    term.current = t;
+    written.current = new Set();
     return () => {
-      obs.disconnect();
-      term.dispose();
+      observer.disconnect();
+      t.dispose();
     };
-  }, [events]);
-  return <div className="terminal" ref={host} />;
+  }, []);
+  useEffect(() => {
+    // The terminal is kept: only what was not shown yet is appended.
+    for (const e of entries(job))
+      if (!written.current.has(e.key)) {
+        written.current.add(e.key);
+        term.current?.writeln(e.text);
+      }
+  }, [job]);
+  return (
+    <div
+      className="terminal"
+      ref={host}
+      role="region"
+      aria-label="Journal d’exécution"
+    />
+  );
 }

@@ -1,5 +1,8 @@
+import hashlib
+import hmac
 import json
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -14,10 +17,11 @@ from fastapi import (
     Request,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
-from . import checks, gateway, hub, mobile, scm, status, store
+from . import gateway, hub, mobile, scm, status, store, worker, workspace
 
 
 @asynccontextmanager
@@ -36,6 +40,71 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(httpx.HTTPStatusError)
+def upstream(_, e):
+    return JSONResponse({"detail": scm.explain(e)}, 502)
+
+
+@app.exception_handler(httpx.TransportError)
+def unreachable(_, e):
+    return JSONResponse({"detail": "Service distant injoignable"}, 502)
+
+
+def launch(i=None):
+    """Make sure something runs the ready missions. Returns a joinable thread or None.
+
+    A Docker worker or GitHub Actions takes precedence. Without them the API process
+    runs the agent itself, in slices bounded by the function limit; the thread is
+    joined after the response so that closing the browser does not stop it.
+    """
+    if store.demo() or store.persistent():
+        return None
+    if store.actions_enabled() and i:
+        j = store.get(i)
+        if time.time() - j["_updated"] < 120 and store.dispatch(i):
+            return None
+    seconds = int(os.getenv("KODO_SLICE", "280"))
+    if not store.queue().set("kodo:drive:" + (i or "all"), 1, nx=True, ex=10):
+        return None
+
+    def work():
+        worker.pump(slice_seconds=seconds)
+        if store.ready():
+            poke()
+
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    return t
+
+
+def poke():
+    """Continue in a fresh function invocation when the time slice is over."""
+    host = os.getenv(
+        "VERCEL_PROJECT_PRODUCTION_URL"
+        if os.getenv("VERCEL_ENV") == "production"
+        else "VERCEL_URL"
+    )
+    if host:
+        headers = {"Authorization": "Bearer " + store.internal_key()}
+        bypass = os.getenv("VERCEL_AUTOMATION_BYPASS_SECRET")
+        if bypass:  # deployments behind Vercel Authentication
+            headers["x-vercel-protection-bypass"] = bypass
+        try:
+            httpx.post(
+                f"https://{host}/api/tick",
+                headers=headers,
+                timeout=15,
+            )
+        except httpx.HTTPError:
+            pass  # the next visit or the scheduled tick resumes the mission
+
+
+def background(tasks, i=None):
+    t = launch(i)
+    if t:
+        tasks.add_task(t.join)
+
+
 def auth(authorization: str = Header("")):
     if store.demo():
         return "demo"
@@ -49,17 +118,26 @@ def auth(authorization: str = Header("")):
         or not all(os.getenv(k) for k in ("DATABASE_URL", "REDIS_URL"))
     ):
         raise HTTPException(503, "Serveur à configurer · Supabase, Redis et projets")
-    r = httpx.get(
-        url + "/auth/v1/user",
-        headers={
-            "apikey": key,
-            "Authorization": authorization,
-        },
-        timeout=8,
-    )
-    if r.status_code != 200:
+    try:
+        r = httpx.get(
+            url + "/auth/v1/user",
+            headers={"apikey": key, "Authorization": authorization},
+            timeout=8,
+        )
+    except httpx.TransportError:
+        raise HTTPException(503, "Supabase Auth injoignable") from None
+    if r.status_code in (401, 403):
         raise HTTPException(401, "Session expirée")
+    if r.status_code != 200:
+        raise HTTPException(503, "Supabase Auth indisponible")
     return r.json()["id"]
+
+
+def project(user, repo):
+    cfg = store.projects(user).get(repo)
+    if not cfg:
+        raise HTTPException(403, "Accès refusé")
+    return cfg
 
 
 def owned(i, user=Depends(auth)):
@@ -70,44 +148,113 @@ def owned(i, user=Depends(auth)):
 
 
 @app.get("/studio")
-def studio(user=Depends(auth)):
+def studio(tasks: BackgroundTasks, user=Depends(auth)):
     projects = store.projects(user)
-    history = [j for j in store.history(user) if j["repo"] in projects]
+    demo = store.demo()
+    runtime = store.runtime()
+    shared = store.settings(user, "share/")  # one query, not one per repository
+    if not demo and store.queue().set("kodo:visit", 1, nx=True, ex=20):
+        background(tasks)
     return {
-        "demo": store.demo(),
-        "push": os.getenv("VAPID_PUBLIC", "") if not store.demo() else "",
+        "demo": demo,
+        "push": "" if demo else mobile.public_key(),
         "subscribed": bool(store.setting(user, "push")),
-        "semantic": bool(os.getenv("EMBED_MODEL") and not store.demo()),
+        "semantic": False,
         "remaining": None
-        if store.demo()
-        else max(
-            0,
-            30
-            - int(
-                store.queue().get(f"kodo:quota:{user}:{int(time.time() / 3600)}") or 0
-            ),
-        ),
-        "free": os.getenv("FREE_ONLY") != "false",
+        if demo
+        else max(0, HOURLY - int(store.queue().get(hourly(user)) or 0)),
+        "quota": None if demo else gateway.usage(),
+        "runtime": runtime,
+        "free": True,
         "github_app": (
             f"https://github.com/apps/{os.environ['GITHUB_APP_SLUG']}/installations/new"
-            if os.getenv("GITHUB_APP_SLUG") and not store.demo()
+            if os.getenv("GITHUB_APP_SLUG") and not demo
             else ""
         ),
         "projects": {
             k: {
                 "branches": v["branches"],
+                "shared": demo or bool(shared.get("share/" + k, v.get("share_source"))),
+                "can_run": runtime["executes"],
                 "connections": hub.listing(user, k),
                 "context": v.get("context", {}),
-                "models": ["Git local"]
-                if store.demo()
-                else [n for n in gateway.registry() if gateway.allowed(v, n)],
-                "merge": bool(v.get("merge")),
+                "models": ["Git local" if demo else "Gemini Flash"],
+                "merge": v.get("merge") is True,
                 "auto": v.get("merge") is True and v.get("auto_merge") is True,
             }
             for k, v in projects.items()
         },
-        "history": history,
+        "history": [j for j in store.history(user) if j["repo"] in projects],
     }
+
+
+@app.get("/integrations")
+def integrations(user=Depends(auth)):
+    return {"items": status.integrations(user)}
+
+
+class Consent(BaseModel):
+    repo: str
+    share: bool
+
+
+@app.post("/consent")
+def consent(c: Consent, user=Depends(auth)):
+    project(user, c.repo)
+    store.save_setting(user, "share/" + c.repo, c.share)
+    return {"ok": True}
+
+
+def browsable(repo, user=Depends(auth)):
+    if store.demo():
+        raise HTTPException(409, "Lancez une mission pour parcourir le dépôt de démo")
+    return project(user, repo)
+
+
+def allowed_branch(cfg, branch):
+    if branch not in cfg["branches"] and not (
+        cfg.get("any_branch") and scm.valid_branch(branch)
+    ):
+        raise HTTPException(403, "Branche refusée")
+
+
+@app.get("/repos/branches")
+def repo_branches(repo: str, cfg=Depends(browsable)):
+    if not cfg.get("any_branch"):
+        return {"branches": cfg["branches"]}
+    names = [b for b in scm.branches(repo, cfg) if scm.valid_branch(b)]
+    first = [b for b in cfg["branches"] if b in names]
+    return {"branches": first + [b for b in names if b not in first]}
+
+
+@app.get("/repos/tree")
+def repo_tree(repo: str, branch: str, cfg=Depends(browsable)):
+    allowed_branch(cfg, branch)
+    files, truncated = scm.tree(repo, cfg, branch)
+    return {"files": files, "truncated": truncated}
+
+
+@app.get("/repos/file")
+def repo_file(repo: str, branch: str, path: str, cfg=Depends(browsable)):
+    allowed_branch(cfg, branch)
+    return {"content": readable(repo, cfg, branch, path)}
+
+
+def readable(repo, cfg, ref, path):
+    try:
+        body = scm.content(repo, cfg, ref, workspace.check(path))
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    if body is None:
+        raise HTTPException(404, "Fichier introuvable")
+    return gateway.redact(body)
+
+
+HOURLY = 30
+
+
+def hourly(user):
+    return f"kodo:quota:{user}:{int(time.time() / 3600)}"
 
 
 class Mission(BaseModel):
@@ -115,26 +262,26 @@ class Mission(BaseModel):
     branch: str
     prompt: str = Field(min_length=3, max_length=5000)
     attachment: str = Field(default="", max_length=12000)
-    model: str
+    model: str = ""
     parent: str = ""
     ask: bool = False
     services: list[str] = Field(default_factory=list, max_length=10)
 
 
 @app.post("/jobs")
-def create(m: Mission, background: BackgroundTasks, user=Depends(auth)):
-    cfg = store.projects(user).get(m.repo)
-    if (
-        not cfg
-        or m.branch not in cfg["branches"]
-        or (not store.demo() and not gateway.allowed(cfg, m.model))
+def create(m: Mission, tasks: BackgroundTasks, user=Depends(auth)):
+    cfg = project(user, m.repo)
+    allowed_branch(cfg, m.branch)
+    if gateway.SECRET.search(m.prompt + "\n" + m.attachment) or gateway.MASK in (
+        gateway.redact(m.prompt)
     ):
-        raise HTTPException(403, "Accès refusé")
-    if gateway.SECRET.search(m.prompt + m.attachment):
-        raise HTTPException(422, "Secret potentiel détecté")
-    data = m.model_dump()
+        raise HTTPException(422, "Secret potentiel détecté. Retirez-le de la demande.")
     if any(n not in cfg.get("connections", {}) for n in m.services):
         raise HTTPException(403, "Service interdit")
+    if not store.shared(user, m.repo, cfg):
+        raise HTTPException(412, "Autorisez d’abord Gemini à lire ce dépôt.")
+    data = m.model_dump(exclude={"model"})
+    prev = None
     if m.parent:
         prev = owned(m.parent, user)
         if prev["repo"] != m.repo or prev["branch"] != m.branch:
@@ -144,198 +291,215 @@ def create(m: Mission, background: BackgroundTasks, user=Depends(auth)):
             + [
                 {
                     "prompt": prev["prompt"],
-                    "answer": prev.get("answer", prev["state"]),
+                    "answer": prev.get("answer") or prev.get("error") or prev["state"],
                     "sha": prev.get("sha"),
                 }
             ]
         )[-6:]
-    return enqueue(data, user, background)
+        if not store.demo() and not m.ask:
+            continue_from(prev, data)
+    return enqueue(data, user, tasks, prev)
 
 
-def enqueue(data, user, background):
+def continue_from(prev, data):
+    """A follow-up keeps working on the same draft or the same pull request."""
+    if prev["state"] == "review" and prev.get("base"):
+        data.update(
+            {k: prev[k] for k in ("base", "origin") if k in prev},
+            seed=(store.checkpoint(prev["id"]) or {}).get("changes", {}),
+        )
+        if prev.get("pr"):
+            data.update({k: prev[k] for k in ("head", "pr", "url") if k in prev})
+    elif prev["state"] == "pr_open":
+        data.update(
+            pr=prev["pr"], url=prev["url"], pr_origin=prev.get("origin") or prev["base"]
+        )
+
+
+def enqueue(data, user, tasks, prev=None):
     if not store.demo():
         r = store.queue()
-        key = f"kodo:quota:{user}:{int(time.time() / 3600)}"
-        count = r.incr(key)
-        r.expire(key, 3700)
-        if count > 30:
+        same = (
+            "kodo:same:"
+            + hashlib.sha256(
+                (user + json.dumps(data, sort_keys=True)).encode()
+            ).hexdigest()
+        )
+        # A double tap or a network retry must not start the same mission twice.
+        if not r.set(same, "", nx=True, ex=15):
+            for _ in range(20):
+                if r.get(same):
+                    return {"id": r.get(same)}
+                time.sleep(0.1)
+            raise HTTPException(409, "Mission déjà en cours de création")
+        count = r.incr(hourly(user))
+        r.expire(hourly(user), 3700)
+        if count > HOURLY:
+            r.delete(same)
             raise HTTPException(429, "Quota horaire atteint")
-    if store.direct_mode() and not store.persistent():
-        from . import direct
+    i = store.create(user, data)
+    if not store.demo():
+        r.set(same, i, ex=15)
+        if prev and data.get("seed"):
+            store.change(prev, "closed")  # its draft now lives in the follow-up
+        background(tasks, i)
+    return {"id": i}
 
-        if data.get("rollback") or data.get("services"):
-            raise HTTPException(
-                409, "Cette opération nécessite un worker Docker actif."
-            )
-        data["direct"] = True
-        i = store.create(user, data, direct=True)
-        background.add_task(direct.run, i)
-        return {"id": i}
-    return {"id": store.create(user, data)}
+
+PUBLIC = (
+    "id", "repo", "branch", "prompt", "state", "phase", "wait_reason", "resume_at",
+    "answer", "plan", "diff", "files", "tests", "url", "pr", "sha", "merged_sha", "head",
+    "base", "provider", "tokens", "calls", "attempt", "pr_status", "thread", "rollback",
+    "error", "preview", "ask", "parent",
+)  # fmt: skip
+
+
+def public(j):
+    logs, steps = store.timeline(j["id"])
+    out = {k: j[k] for k in PUBLIC if k in j}
+    if j["state"] == "running" and not out.get("answer"):
+        text = store.streaming(j["id"])
+        if text:
+            out["answer"] = text
+    run = next((s.get("run") for s in steps if s["id"] == "dispatch"), None)
+    if run and os.getenv("KODO_RUNNER_REPO"):
+        out["workflow"] = (
+            f"https://github.com/{os.environ['KODO_RUNNER_REPO']}/actions/runs/{int(run)}"
+        )
+    return dict(out, events=logs, steps=steps)
 
 
 @app.get("/jobs/{i}")
-def info(j=Depends(owned)):
-    logs, steps = store.timeline(j["id"])
-    if j["state"] == "analyzing" and time.time() - j["_updated"] > 150:
-        j["answer"] = "Analyse interrompue. Réessayez."
-        store.change(j, "failed")
-        j = store.get(j["id"])
-        logs, steps = store.timeline(j["id"])
-    if store.monitor(j, steps):
-        j = store.get(j["id"])
-        logs, steps = store.timeline(j["id"])
-    runner = os.getenv("KODO_RUNNER_REPO")
-    if runner and not store.demo():
-        run = next((s.get("run") for s in steps if s["id"] == "dispatch"), None)
-        if run or j.get("worker_error"):
-            j["workflow"] = f"https://github.com/{runner}/actions/" + (
-                f"runs/{int(run)}" if run else "workflows/kodo-worker.yml"
-            )
-        j["can_inspect"] = j["state"] == "failed" and bool(j.get("worker_error"))
-    return dict(
-        {
-            k: v
-            for k, v in j.items()
-            if k not in ("owner", "attachment", "facts", "_updated")
-        },
-        events=logs,
-        steps=steps,
-    )
+def info(tasks: BackgroundTasks, j=Depends(owned)):
+    if waiting(j):
+        background(tasks, j["id"])
+    return public(j)
+
+
+def waiting(j):
+    return j["state"] in (*store.READY, *store.BUSY) and j["id"] in store.ready()
 
 
 @app.get("/jobs/{i}/events")
 def stream(j=Depends(owned)):
+    t = launch(j["id"]) if waiting(j) else None
+
     def generate():
         last = None
-        for _ in range(65):
-            data = json.dumps(info(store.get(j["id"])))
+        for n in range(50):
+            now = store.get(j["id"])
+            data = json.dumps(public(now))
             if data != last:
                 yield "data: " + data + "\n\n"
-            elif _ % 15 == 0:
+            elif n % 15 == 0:
                 yield ": ping\n\n"
             last = data
-            if json.loads(data)["state"] not in (
-                *store.READY,
-                "analyzing",
-                "running",
-                "publishing",
-                "merging",
-                "pausing",
-                "resuming",
-            ):
+            if now["state"] not in (*store.READY, *store.BUSY, "pausing"):
                 break
-            time.sleep(0.6)
+            time.sleep(0.8)
 
     return StreamingResponse(
         generate(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        background=BackgroundTask(t.join) if t else None,
     )
 
 
 @app.get("/jobs/{i}/files")
-def explore(q: str = "", path: str = "", semantic: bool = False, j=Depends(owned)):
-    data = store.setting(j["owner"], "snapshot/" + j["id"], {})
-    if not data and store.demo():
-        p = store.root() / j["id"] / "repo"
-        if (p / ".git").exists():
-            data = checks.files(p, q)
+def explore(q: str = "", path: str = "", j=Depends(owned)):
+    if store.demo():
+        data = store.setting(j["owner"], "snapshot/" + j["id"], {})
+        if path:
+            return {"content": data.get(path, "")}
+        return {
+            "files": [k for k, s in data.items() if q.lower() in (k + " " + s).lower()]
+        }
+    cfg = project(j["owner"], j["repo"])
+    changes = (store.checkpoint(j["id"]) or {}).get("changes", {})
     if path:
-        return {"content": data.get(path, "")}
-    if semantic and q and os.getenv("EMBED_MODEL") and not store.demo():
-        return {"files": checks.semantic(data, q)}
-    return {"files": [k for k, s in data.items() if q.lower() in (k + " " + s).lower()]}
+        if path in changes:
+            return {"content": gateway.redact(changes[path] or "")}
+        return {"content": readable(j["repo"], cfg, j.get("base") or j["branch"], path)}
+    files, _ = scm.tree(j["repo"], cfg, j.get("base") or j["branch"])
+    names = (set(files) | set(changes)) - {k for k, v in changes.items() if v is None}
+    return {"files": sorted(f for f in names if q.lower() in f.lower())}
+
+
+TRANSITIONS = {
+    ("review", "approve"): "approved",
+    ("queued", "pause"): "paused",
+    ("running", "pause"): "pausing",
+    ("paused", "resume"): "resuming",
+    ("pr_open", "merge"): "merge_requested",
+    **{
+        (s, "stop"): "stopped"
+        for s in ("queued", "resuming", "running", "pausing", "paused", "review")
+    },
+}
 
 
 @app.post("/jobs/{i}/{action}")
-def act(action: str, background: BackgroundTasks, j=Depends(owned)):
+def act(action: str, tasks: BackgroundTasks, j=Depends(owned)):
     s = j["state"]
-    cfg = store.projects(j["owner"])[j["repo"]]
-    if action == "inspect":
-        from . import inspection
-
-        if (
-            store.demo()
-            or s != "failed"
-            or not j.get("worker_error")
-            or j.get("inspection")
-            or j["branch"] not in cfg["branches"]
-        ):
-            raise HTTPException(409, "Analyse indisponible")
-        if not store.queue().set("kodo:inspect:" + j["id"], 1, nx=True, ex=60):
-            raise HTTPException(
-                429, "Analyse déjà demandée. Réessayez dans une minute."
-            )
-        try:
-            inspection.inspect(j, cfg)
-        except httpx.HTTPError as e:
-            raise HTTPException(502, "Lecture GitHub impossible · " + type(e).__name__)
-        if not store.change(j, "failed"):
-            raise HTTPException(409, "Mission modifiée")
+    cfg = project(j["owner"], j["repo"])
+    if action in ("refresh", "close"):
+        if store.demo() or not j.get("pr") or s not in ("pr_open", "merged"):
+            raise HTTPException(409, "Aucune pull request à consulter")
+        if action == "close":
+            if s != "pr_open":
+                raise HTTPException(409, "La pull request est déjà fusionnée")
+            with store.action(j["id"], "api", "Fermeture de la PR"):
+                scm.close(j, cfg)
+        with store.action(j["id"], "api", "État de la PR") as out:
+            state = scm.refresh(j, cfg)
+            out["output"] = json.dumps(j["pr_status"], ensure_ascii=False)
+        if not store.change(j, state) if state != s else not store.put(j):
+            raise HTTPException(409, "Mission modifiée entre-temps")
         return {"id": j["id"]}
-    if action == "deployment" and s in ("pr_open", "merged") and os.getenv("VERCEL"):
-        return {"status": j.get("deployment", "Statut en attente du worker")}
-    if action == "deployment" and s in ("pr_open", "merged"):
-        with store.action(j["id"], "api", "GitHub Deployments") as out:
-            out["proof"] = scm.deployment(j, cfg)
-        return {"status": out["proof"]}
-    if action in ("retry", "rollback"):
-        if (
-            action == "rollback"
-            and s not in ("merged", "pushed")
-            or action == "retry"
-            and s not in ("failed", "stopped", "interrupted")
-        ):
-            raise HTTPException(409)
-        data = {k: j[k] for k in ("repo", "branch", "prompt", "attachment", "model")}
-        if action == "retry":
-            data.update({k: j[k] for k in ("parent", "ask", "services") if k in j})
-        if action == "rollback":
-            data.update(rollback=j["id"], prompt="Annuler " + j["sha"][:8])
-        elif j.get("rollback"):
-            data.update(rollback=j["rollback"])
-        return create_again(data, j["owner"], background)
-    if (
-        action == "approve_auto"
-        and cfg.get("auto_merge") is True
-        and cfg.get("merge") is True
-    ):
-        j["auto_merge"] = True
-        action = "approve"
-    transition = {
-        ("review", "approve"): "approved",
-        ("queued", "pause"): "paused",
-        ("running", "pause"): "pausing",
-        ("paused", "resume"): "resuming",
-        ("paused", "stop"): "stopped",
-        ("pausing", "stop"): "stopped",
-        ("pr_open", "merge"): "merge_requested",
-        ("analyzing", "stop"): "stopped",
-        ("queued", "stop"): "stopped",
-        ("running", "stop"): "stopped",
-        ("review", "stop"): "stopped",
-    }
-    state = transition.get((s, action))
-    if state in store.READY and store.direct_mode() and not store.persistent():
-        raise HTTPException(
-            409, "Publication ou reprise indisponible sans worker Docker."
-        )
-    if (
-        not state
-        or action == "merge"
-        and not cfg.get("merge")
-        or not store.change(j, state)
-    ):
-        raise HTTPException(409, "Transition refusée")
+    if action == "retry":
+        if s not in ("failed", "stopped", "interrupted", "closed"):
+            raise HTTPException(409, "Cette mission ne peut pas être relancée")
+        keep = ("repo", "branch", "prompt", "attachment", "ask", "services", "thread", "parent", "rollback")  # fmt: skip
+        return enqueue({k: j[k] for k in keep if k in j}, j["owner"], tasks)
+    if action == "rollback":
+        if s != ("pushed" if store.demo() else "merged") or not j.get("files"):
+            raise HTTPException(409, "Seule une mission fusionnée peut être annulée")
+        data = {
+            "repo": j["repo"],
+            "branch": j["branch"],
+            "prompt": "Annuler « " + j["prompt"][:200] + " »",
+            "rollback": j["id"],
+        }
+        return enqueue(data, j["owner"], tasks)
+    if action == "approve_auto" and cfg.get("auto_merge") and cfg.get("merge") is True:
+        j["auto_merge"], action = True, "approve"
+    state = TRANSITIONS.get((s, action))
+    if not state or (action == "merge" and cfg.get("merge") is not True):
+        raise HTTPException(409, "Action impossible dans l’état actuel")
+    if s == "paused":
+        for k in ("wait_reason", "resume_at"):
+            j.pop(k, None)
+    # While a worker holds the mission only the state is written.
+    if not store.change(j, state, data=s in ("review", "paused")):
+        raise HTTPException(409, "La mission vient de changer d’état. Réessayez.")
+    if state in store.READY:
+        background(tasks, j["id"])
     return {"id": j["id"]}
 
 
-def create_again(data, user, background):
-    m = Mission(**data)
-    if "rollback" not in data:
-        return create(m, background, user)
-    return enqueue(data, user, background)
+@app.post("/tick")
+@app.get("/cron")
+def tick(tasks: BackgroundTasks, authorization: str = Header("")):
+    """Continue waiting missions: self-call at the end of a slice, or scheduled."""
+    keys = [os.getenv("CRON_SECRET", "")]
+    if os.getenv("DATABASE_URL"):
+        keys.append(store.internal_key())
+    given = authorization.removeprefix("Bearer ").encode()
+    if not any(k and hmac.compare_digest(k.encode(), given) for k in keys):
+        raise HTTPException(401)
+    background(tasks)
+    return {"ok": True}
 
 
 @app.post("/push")

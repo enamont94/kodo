@@ -4,7 +4,13 @@
     "app": {
       "root": ".",
       "framework": "fastapi",
-      "entrypoint": "server.api:app"
+      "entrypoint": "server.api:app",
+      "functions": {
+        "server/api.py": {
+          "maxDuration": 300,
+          "excludeFiles": "{tests/**,docs/**,web/**,infra/**}"
+        }
+      }
     },
     "web": {
       "root": "web",
@@ -26,6 +32,12 @@
       "destination": {
         "service": "web"
       }
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron",
+      "schedule": "*/10 * * * *"
     }
   ]
 }

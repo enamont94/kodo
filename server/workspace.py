@@ -1,0 +1,268 @@
+"""A repository at one commit plus the mission's uncommitted changes.
+
+Files come from the GitHub tarball: no git binary, credential or .git directory
+is ever present next to the code. Nothing here executes repository content.
+"""
+
+import difflib
+import fnmatch
+import re
+import shutil
+import tarfile
+from pathlib import Path, PurePosixPath
+
+from . import gateway
+
+MAX_BYTES = 300_000_000
+MAX_FILES = 30_000
+SKIP = re.compile(
+    r"(?:^|/)(?:node_modules|\.git|\.next|dist|build|vendor|__pycache__|\.venv)(?:/|$)"
+)
+PRIVATE = re.compile(
+    r"(?i)(?:^|/)(?:\.env(?!\.(?:example|sample|template)$)[^/]*|\.npmrc|\.netrc|\.pypirc|id_(?:rsa|ed25519|ecdsa)[^/]*"
+    r"|[^/]*\.(?:pem|key|p12|pfx|jks|keystore)|\.aws/.*|\.ssh/.*|service[-_]?account[^/]*\.json)$"
+)
+LOCKED = re.compile(r"(?i)^(?:\.git|\.github/(?:workflows|actions))(?:/|$)")
+
+
+def check(path, write=False):
+    """Normalise a repository path or refuse it."""
+    path = str(path).strip().removeprefix("./")
+    p = PurePosixPath(path)
+    if (
+        not path
+        or len(path) > 300
+        or p.is_absolute()
+        or ".." in p.parts
+        or "\\" in path
+        or re.search(r"[\x00-\x1f\x7f]", path)
+        or ".git" in (x.lower() for x in p.parts)
+    ):
+        raise ValueError("Chemin refusé : " + path[:120])
+    path = str(p)
+    if PRIVATE.search(path):
+        raise ValueError("Fichier privé, jamais lu ni modifié : " + path)
+    if write and LOCKED.search(path):
+        raise ValueError(
+            "Fichier CI protégé. L’utilisateur doit le modifier lui-même : " + path
+        )
+    return path
+
+
+class Workspace:
+    def __init__(self, root, base):
+        self.root = Path(root).resolve()
+        self.base = base
+        self.changes = {}  # path -> new text, or None when deleted
+        self.originals = {}  # path -> text at base, or None when new
+
+    @classmethod
+    def unpack(cls, archive, root, base):
+        root = Path(root)
+        shutil.rmtree(root, ignore_errors=True)
+        root.mkdir(parents=True)
+        total = count = 0
+        with tarfile.open(archive, "r:gz") as tar:
+            for m in tar:
+                # Links and devices are dropped: they could escape the workspace.
+                rel = m.name.split("/", 1)[1] if "/" in m.name else ""
+                if not m.isfile() or not rel:
+                    continue
+                if ".." in PurePosixPath(rel).parts or rel.startswith("/"):
+                    raise ValueError("Archive refusée")
+                total += m.size
+                count += 1
+                if total > MAX_BYTES or count > MAX_FILES:
+                    raise ValueError("Dépôt trop volumineux pour Kodo")
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(m) as src, open(target, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                target.chmod(0o755 if m.mode & 0o111 else 0o644)
+        return cls(root, base)
+
+    def restore(self, changes):
+        for path, body in changes.items():
+            self._set(path, body)
+
+    def paths(self):
+        out = []
+        for f in self.root.rglob("*"):
+            rel = f.relative_to(self.root).as_posix()
+            if f.is_file() and not SKIP.search(rel):
+                out.append(rel)
+        return sorted(out)
+
+    def _text(self, path):
+        f = self.root / path
+        if not f.is_file():
+            return None
+        if f.stat().st_size > 1_000_000:
+            raise ValueError("Fichier trop volumineux : " + path)
+        try:
+            body = f.read_bytes().decode()
+        except UnicodeDecodeError:
+            raise ValueError("Fichier binaire : " + path) from None
+        if "\0" in body:
+            raise ValueError("Fichier binaire : " + path)
+        return body
+
+    def _set(self, path, body):
+        path = check(path, write=True)
+        if path not in self.originals:
+            self.originals[path] = self._text(path)
+        f = self.root / path
+        if body is None:
+            f.unlink(missing_ok=True)
+        else:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(body.encode())
+        if body == self.originals[path]:
+            self.changes.pop(path, None)
+        else:
+            self.changes[path] = body
+
+    # --- operations offered to the agent ---
+
+    def list(self, pattern="", limit=400):
+        paths = self.paths()
+        if pattern:
+            paths = [
+                p
+                for p in paths
+                if fnmatch.fnmatch(p, pattern)
+                or p.startswith(pattern.rstrip("/") + "/")
+            ]
+        more = len(paths) - limit
+        return (
+            "\n".join(paths[:limit])
+            + (f"\n… {more} autres fichiers, précisez le motif" if more > 0 else "")
+            or "Aucun fichier"
+        )
+
+    def read(self, path, start=1, end=None):
+        path = check(path)
+        body = self._text(path)
+        if body is None:
+            raise ValueError("Fichier introuvable : " + path)
+        lines = gateway.redact(body).splitlines()
+        start = max(1, int(start or 1))
+        end = min(len(lines), int(end or start + 399), start + 599)
+        out, size = [], 0
+        for n in range(start, end + 1):
+            row = f"{n}\t{lines[n - 1][:1000]}"
+            size += len(row) + 1
+            if size > 32000:
+                end = n - 1
+                break
+            out.append(row)
+        tail = f"\n[{len(lines)} lignes, affichées {start}-{end}]"
+        return "\n".join(out) + tail
+
+    def search(self, query, pattern="", limit=80):
+        # Literal, case-insensitive: a model-supplied regex could hang the worker.
+        needle = str(query).lower()
+        if len(needle) < 2:
+            raise ValueError("Recherche trop courte")
+        hits = []
+        for path in self.paths():
+            if PRIVATE.search(path) or (
+                pattern
+                and not fnmatch.fnmatch(path, pattern)
+                and not path.startswith(pattern.rstrip("/") + "/")
+            ):
+                continue
+            try:
+                body = self._text(path)
+            except ValueError:
+                continue
+            if body is None or needle not in body.lower():
+                continue
+            for n, line in enumerate(body.splitlines(), 1):
+                if needle in line.lower():
+                    hits.append(f"{path}:{n}: {gateway.redact(line.strip())[:220]}")
+                    if len(hits) >= limit:
+                        return "\n".join(hits) + "\n… limite atteinte, précisez"
+        return "\n".join(hits) or "Aucun résultat"
+
+    def edit(self, path, old, new):
+        path = check(path, write=True)
+        body = self._text(path)
+        if body is None:
+            raise ValueError("Fichier introuvable : " + path)
+        if gateway.MASK in old + new:
+            raise ValueError("Un passage masqué ne peut pas être modifié")
+        crlf = "\r\n" in body
+        if crlf:
+            old, new = (
+                s.replace("\r\n", "\n").replace("\n", "\r\n") for s in (old, new)
+            )
+        n = body.count(old) if old else 0
+        if n != 1:
+            raise ValueError(
+                f"Le texte à remplacer apparaît {n} fois dans {path} ; il doit être exact et unique"
+            )
+        self._set(path, gateway_checked(new, body.replace(old, new, 1)))
+        return "Modifié : " + path
+
+    def write(self, path, content):
+        path = check(path, write=True)
+        if gateway.MASK in content:
+            raise ValueError("Contenu masqué : utilisez une modification ciblée")
+        if len(content) > 400_000:
+            raise ValueError("Fichier trop volumineux")
+        existed = (self.root / path).exists()
+        if existed:
+            self._text(path)  # refuses to replace a binary file
+        self._set(path, gateway_checked(content, content))
+        return ("Remplacé : " if existed else "Créé : ") + path
+
+    def delete(self, path):
+        path = check(path, write=True)
+        if self._text(path) is None:
+            raise ValueError("Fichier introuvable : " + path)
+        self._set(path, None)
+        return "Supprimé : " + path
+
+    # --- result ---
+
+    def diff(self):
+        out, files = [], []
+        for path in sorted(self.changes):
+            before, after = self.originals[path], self.changes[path]
+            rows = list(
+                difflib.unified_diff(
+                    (before or "").splitlines(True),
+                    (after or "").splitlines(True),
+                    "/dev/null" if before is None else "a/" + path,
+                    "/dev/null" if after is None else "b/" + path,
+                )
+            )
+            out.append(f"diff --git a/{path} b/{path}\n")
+            out += [
+                r if r.endswith("\n") else r + "\n\\ No newline at end of file\n"
+                for r in rows
+            ]
+            files.append(
+                {
+                    "path": path,
+                    "status": "added"
+                    if before is None
+                    else "deleted"
+                    if after is None
+                    else "modified",
+                    "additions": sum(r[0] == "+" for r in rows[2:]),
+                    "deletions": sum(r[0] == "-" for r in rows[2:]),
+                }
+            )
+        return "".join(out), files
+
+    def executable(self, path):
+        f = self.root / path
+        return f.is_file() and bool(f.stat().st_mode & 0o111)
+
+
+def gateway_checked(written, whole):
+    """Refuse a credential introduced by the agent, not one already in the file."""
+    gateway.clean(written)
+    return whole

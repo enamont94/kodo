@@ -1,9 +1,7 @@
-import json
-
 import pytest
 from fastapi.testclient import TestClient
 
-from server import api, checks, gateway, scm, store, worker
+from server import api, checks, gateway, sandbox, scm, store, worker, workspace
 
 
 @pytest.fixture()
@@ -96,54 +94,6 @@ def test_symlink(tmp_path):
         checks.target(tmp_path, "link/main.py")
 
 
-def test_policy(monkeypatch):
-    monkeypatch.setenv(
-        "MODELS",
-        json.dumps({"a": {"free": False}, "b": {"free": True}, "c": {"local": True}}),
-    )
-    monkeypatch.delenv("FREE_ONLY", raising=False)
-    cfg = dict(local=False, models=["a", "b"])
-    assert not gateway.allowed(cfg, "a") and gateway.allowed(cfg, "b")
-    assert not gateway.allowed({}, "b") and gateway.allowed({}, "c")
-    monkeypatch.setenv("FREE_ONLY", "false")
-    assert not gateway.allowed(cfg, "a")
-    assert gateway.allowed(dict(cfg, paid=["a"]), "a")
-
-
-def test_docker():
-    cmd = checks.docker_args("kodo", "/stage", "test", "pytest")
-    assert "--network=none" in cmd and "--read-only" in cmd and "--cap-drop=ALL" in cmd
-    assert "docker.sock" not in str(cmd)
-
-
-def test_roles():
-    from server.team import roles
-
-    assert roles("une page responsive", 18) == ["Architect", "Designer"]
-    assert not roles("fix", 3)
-
-
-def test_merge_protections(monkeypatch):
-    monkeypatch.delenv("KODO_DEMO", raising=False)
-    job = dict(pr=4, sha="expected", branch="main", base="base")
-
-    def blocked(j, cfg, method, path, **args):
-        assert method == "GET"
-        if path.startswith("/branches/"):
-            return {"protected": True}
-        return dict(
-            head={"sha": "expected"},
-            base={"ref": "main", "sha": "base"},
-            mergeable_state="blocked",
-        )
-
-    monkeypatch.setattr(scm, "api", blocked)
-    with pytest.raises(ValueError):
-        scm.merge(job, {})
-    with pytest.raises(ValueError):
-        scm.merge(job, dict(merge=True))
-
-
 def test_publish_tampering(client):
     i = client.post("/jobs", json=mission).json()["id"]
     j = store.get(i)
@@ -156,50 +106,6 @@ def test_publish_tampering(client):
         scm.publish(j, {}, p)
 
 
-@pytest.mark.parametrize("status", [429, 503])
-def test_fallback(client, monkeypatch, status):
-    from collections import Counter
-
-    class Cache:
-        def __init__(self):
-            self.c = Counter()
-
-        def exists(self, k):
-            return self.c[k] > 0
-
-        def incr(self, k):
-            self.c[k] += 1
-            return self.c[k]
-
-        def expire(self, *args):
-            pass
-
-        def setex(self, k, t, v):
-            self.c[k] = t
-
-    cache = Cache()
-    monkeypatch.setattr(store, "queue", lambda: cache)
-    monkeypatch.setenv(
-        "MODELS",
-        json.dumps({"first": {"local": True}, "second": {"local": True}, "paid": {}}),
-    )
-
-    def call(name, m, payload, role):
-        if name == "first":
-            e = RuntimeError()
-            e.status_code = status
-            raise e
-        assert name == "second"
-        return {"ok": True}, 21
-
-    monkeypatch.setattr(gateway, "complete", call)
-    j = dict(id="task", prompt="title", model="first")
-    assert gateway.generate(
-        j, dict(fallback=["paid", "second"]), {"a.html": "a"}, ""
-    ) == {"ok": True}
-    assert cache.c["kodo:model:first:open"] == 120 and j["tokens"] == 21
-
-
 def test_auth(monkeypatch):
     monkeypatch.delenv("KODO_DEMO", raising=False)
     with pytest.raises(api.HTTPException) as exc:
@@ -207,91 +113,172 @@ def test_auth(monkeypatch):
     assert exc.value.status_code == 401
 
 
+def test_merge_protections(monkeypatch):
+    monkeypatch.delenv("KODO_DEMO", raising=False)
+    job = dict(repo="o/r", pr=4, sha="expected", branch="main", base="base")
+    pr = dict(
+        head={"sha": "expected"}, base={"ref": "main"}, draft=False, state="open",
+        mergeable_state="clean",
+    )  # fmt: skip
+    protected = {"protected": True}
+
+    def call(repo, cfg, method, path, body=None, **kw):
+        if method == "PUT":
+            assert body == {"sha": "expected", "merge_method": "squash"}
+            return {"merged": True, "sha": "squashed"}
+        return protected if path.startswith("/branches/") else pr
+
+    monkeypatch.setattr(scm, "call", call)
+    with pytest.raises(ValueError):
+        scm.merge(job, {})
+    for key, bad in (
+        ("mergeable_state", "blocked"),
+        ("head", {"sha": "other"}),
+        ("draft", True),
+    ):
+        good, pr[key] = pr[key], bad
+        with pytest.raises(ValueError):
+            scm.merge(job, dict(merge=True))
+        pr[key] = good
+    protected["protected"] = False
+    with pytest.raises(ValueError):
+        scm.merge(job, dict(merge=True))
+    protected["protected"] = True
+    scm.merge(job, dict(merge=True))
+    assert job["merged_sha"] == "squashed"
+
+
 def test_encrypted_app_key(tmp_path, monkeypatch):
+    import httpx
     import jwt
-    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives import serialization as ser
     from cryptography.hazmat.primitives.asymmetric import rsa
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    file = tmp_path / "app.pem"
-    file.write_bytes(
-        key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.BestAvailableEncryption(b"fixture"),
-        )
+    pem = key.private_bytes(
+        ser.Encoding.PEM,
+        ser.PrivateFormat.PKCS8,
+        ser.BestAvailableEncryption(b"fixture"),
     )
-    phrase = tmp_path / "pw"
-    phrase.write_bytes(b"fixture")
-    monkeypatch.delenv("KODO_DEMO", raising=False)
-    for k, v in dict(
-        GITHUB_KEY_FILE=str(file),
-        GITHUB_KEY_PASSWORD_FILE=str(phrase),
-        GITHUB_APP_ID="123",
-    ).items():
-        monkeypatch.setenv(k, v)
-    import httpx
+    (tmp_path / "app.pem").write_bytes(pem)
+    (tmp_path / "pw").write_bytes(b"fixture")
+    monkeypatch.delenv("GITHUB_PRIVATE_KEY", raising=False)
+    monkeypatch.setenv("GITHUB_KEY_FILE", str(tmp_path / "app.pem"))
+    monkeypatch.setenv("GITHUB_KEY_PASSWORD_FILE", str(tmp_path / "pw"))
+    monkeypatch.setenv("GITHUB_APP_ID", "123")
+    scm._tokens.clear()
 
     def handler(url, headers, json, timeout):
         assert url.endswith("/42/access_tokens")
-        assert (
-            jwt.decode(
-                headers["Authorization"].split()[1],
-                key.public_key(),
-                algorithms=["RS256"],
-            )["iss"]
-            == "123"
-        )
-        assert json == {
-            "repositories": ["demo"],
-            "permissions": {"contents": "read", "pull_requests": "read"},
-        }
+        token = headers["Authorization"].split()[1]
+        assert jwt.decode(token, key.public_key(), algorithms=["RS256"])["iss"] == "123"
+        assert json == {"repositories": ["demo"], "permissions": {"contents": "read"}}
         return httpx.Response(
             201, json={"token": "ephemeral"}, request=httpx.Request("POST", url)
         )
 
     monkeypatch.setattr(scm.httpx, "post", handler)
-    assert scm.installation({"repo": "org/demo"}, {"installation": 42}) == "ephemeral"
+    assert scm.reader({"repo": "org/demo"}, {"installation": 42}) == "ephemeral"
+    scm._tokens.clear()
 
 
-def test_publish_pr(client, monkeypatch):
-    i = client.post("/jobs", json=mission).json()["id"]
-    j = store.get(i)
-    p = store.root() / "publication"
-    scm.clone(j, {}, p)
-    checks.patch(p, [dict(path="index.html", old="Bonjour", new="Salut")])
-    checks.review(p, j)
-    monkeypatch.delenv("KODO_DEMO", raising=False)
-    monkeypatch.setattr(scm, "installation", lambda *args: None)
-    events = []
-    monkeypatch.setattr(store, "event", lambda i, msg: events.append(msg))
+def test_container_arguments():
+    cmd = sandbox.run_args("kodo", "image", "none")
+    for flag in ("--read-only", "--cap-drop=ALL", "--pull=never", "--user=65534:65534",
+                 "--security-opt=no-new-privileges", "--memory=3g", "--pids-limit=512"):  # fmt: skip
+        assert flag in cmd
+    assert cmd[cmd.index("--network") + 1] == "none"
+    assert "docker.sock" not in str(cmd) and "-v" not in cmd and "--mount" not in cmd
 
-    def gh(j, cfg, method, path, **args):
-        if path == "/pulls":
-            assert (
-                method == "POST"
-                and args["base"] == "main"
-                and args["head"] == j["head"]
-            )
-            return {"number": 1, "html_url": "https://github.com/example/demo/pull/1"}
-        if path == "/branches/main":
-            return {"protected": True}
-        if path == "/pulls/1":
-            return dict(
-                head={"sha": j["sha"]},
-                base={"ref": "main", "sha": j["base"]},
-                mergeable_state="clean",
-                draft=False,
-                state="open",
-            )
-        assert (
-            method == "PUT"
-            and args["sha"] == j["sha"]
-            and args["merge_method"] == "squash"
-        )
-        return {"merged": True, "sha": "squashed"}
 
-    monkeypatch.setattr(scm, "api", gh)
-    assert scm.publish(j, {}, p) == "pr_open"
-    scm.merge(j, {"merge": True})
-    assert j["merged_sha"] == "squashed" and events
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ghp_" + "a" * 36,
+        "AIza" + "b" * 35,
+        "postgres://user:motdepasse@host/db",
+        "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
+        'password = "correct-horse"',
+        "API_KEY=abcdef123456",
+        "client_secret: 'zzzzzzzzzz'",
+        "Authorization: Bearer " + "x" * 30,
+    ],
+)
+def test_redaction(text):
+    out = gateway.redact("avant\n" + text + "\naprès")
+    assert gateway.MASK in out and out.startswith("avant") and out.endswith("après")
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "token = get_token()",
+        "password = form.password",
+        "const apiKey = process.env.API_KEY;",
+        "token: str = Header()",
+        "sha = '" + "a1" * 20 + "'",
+        "url = f'https://{user}:{password}@{host}'",
+    ],
+)
+def test_redaction_leaves_code_alone(code):
+    assert gateway.redact(code) == code and gateway.clean(code) == code
+
+
+def test_workspace_paths(tmp_path):
+    for bad in ("../x", "/etc/passwd", "a/../../b", ".git/config", "x/.GIT/hooks/a", ".env",
+                "web/.env.local", "id_rsa", "deploy.pem", "a\x00b", ""):  # fmt: skip
+        with pytest.raises(ValueError):
+            workspace.check(bad)
+    assert workspace.check("./.env.example") == ".env.example"
+    assert workspace.check("tests/a.py", write=True)
+    with pytest.raises(ValueError):
+        workspace.check(".github/workflows/ci.yml", write=True)
+
+
+def test_archive_cannot_escape(tmp_path):
+    import io
+    import tarfile
+
+    def pack(*members):
+        with tarfile.open(tmp_path / "a.tgz", "w:gz") as tar:
+            for name, kind, link in members:
+                m = tarfile.TarInfo(name)
+                m.type, m.linkname, m.size = (
+                    kind,
+                    link,
+                    2 if kind == tarfile.REGTYPE else 0,
+                )
+                tar.addfile(m, io.BytesIO(b"ok"))
+
+    pack(("r/a.txt", tarfile.REGTYPE, ""), ("r/link", tarfile.SYMTYPE, "/etc"))
+    ws = workspace.Workspace.unpack(tmp_path / "a.tgz", tmp_path / "w", "sha")
+    assert ws.paths() == ["a.txt"]
+    pack(("r/../../evil", tarfile.REGTYPE, ""))
+    with pytest.raises(ValueError):
+        workspace.Workspace.unpack(tmp_path / "a.tgz", tmp_path / "w", "sha")
+    assert not (tmp_path / "evil").exists()
+
+
+def test_diff_applies_with_git(tmp_path):
+    """The displayed diff is a valid patch, including new, deleted and unterminated files."""
+    src = tmp_path / "w"
+    src.mkdir()
+    before = {"a.txt": "un\ndeux", "b.txt": "x\n", "c.txt": "crlf\r\nfin\r\n"}
+    for k, v in before.items():
+        (src / k).write_bytes(v.encode())
+    ref = tmp_path / "ref"
+    __import__("shutil").copytree(src, ref)
+    ws = workspace.Workspace(src, "sha")
+    ws.edit("a.txt", "deux", "trois")
+    ws.delete("b.txt")
+    ws.write("d/e.txt", "neuf\n")
+    ws.edit("c.txt", "crlf\nfin", "CRLF\nfin")
+    diff, files = ws.diff()
+    (tmp_path / "p.diff").write_bytes(diff.encode())
+    scm.git(ref, "init", "-q")
+    scm.git(ref, "apply", str(tmp_path / "p.diff"))
+    assert (ref / "a.txt").read_text() == "un\ntrois" and not (ref / "b.txt").exists()
+    assert (ref / "d/e.txt").read_text() == "neuf\n"
+    assert (ref / "c.txt").read_bytes() == b"CRLF\r\nfin\r\n" and len(files) == 4
+    ws.edit("a.txt", "trois", "deux")
+    assert "a.txt" not in ws.changes

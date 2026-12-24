@@ -1,4 +1,6 @@
-import { test, expect } from "@playwright/test";
+// End-to-end on the real demo stack (demo.sh): FastAPI, worker and a local Git
+// repository. Nothing is mocked.
+import { expect, test } from "@playwright/test";
 test("routing, local commit, diff, preview, code and revert", async ({
   page,
   request,
@@ -12,47 +14,62 @@ test("routing, local commit, diff, preview, code and revert", async ({
     "/api/docs",
     "/api/openapi.json",
     "/api/unknown",
+    "/api/repos/secrets",
   ])
     expect((await request.get(url)).status()).toBe(404);
+  const home = await request.get("/");
+  expect(home.headers()["content-security-policy"]).toContain(
+    "frame-ancestors 'none'",
+  );
+  expect(home.headers()["x-content-type-options"]).toBe("nosniff");
   const status = await (await request.get("/api/status")).json();
   expect(status.ready).toBe(true);
   await page.goto("/");
+  await expect(page.getByText("Démo locale")).toBeVisible();
+  await expect(page.locator(".intro")).toHaveCSS("animation-name", "rise");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(page.locator(".intro")).toHaveCSS("animation-name", "none");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.getByRole("button", { name: /Paramètres/ }).click();
+  await page.getByText("État des services").click();
   await expect(page.getByRole("heading", { name: "Connexion" })).toBeVisible();
   await expect(page.locator('[data-check="database"].ok')).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("connect.png") });
   await page.getByText("Entrer dans le studio").click();
-  await expect(page.getByText("Démo locale")).toBeVisible();
-  await expect(page.locator(".hero .mark")).toHaveCSS("animation-name", "kodo-enter");
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(page.locator(".hero .mark")).toHaveCSS("animation-name", "none");
-  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(page.getByText("Modifier le titre")).toBeVisible();
   await page.waitForTimeout(600);
   await page.screenshot({ path: testInfo.outputPath("studio.png") });
   await page.getByText("Modifier le titre").click();
   await page.getByLabel("Lancer la mission").click();
   await expect(page.getByText("Annuler par revert")).toBeVisible();
+  await page.getByLabel("Diff, fichiers, graphe et terminal").click();
+  const panel = page.locator(".inspector");
+  await panel.getByRole("tab", { name: "Graphe" }).click();
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
   await page.waitForTimeout(600);
   await page.screenshot({ path: testInfo.outputPath("graph.png") });
-  const panel = page.locator(".inspector");
-  await panel.getByText("Diff", { exact: true }).click();
+  await panel.getByRole("tab", { name: "Diff" }).click();
   await expect(page.getByText("+<h1>Bienvenue</h1>")).toBeVisible();
-  await panel.getByText("Aperçu", { exact: true }).click();
+  await panel.getByRole("tab", { name: "Aperçu" }).click();
   await expect(page.frameLocator("iframe").getByRole("heading")).toHaveText(
     "Bienvenue",
   );
-  await panel.getByText("Fichiers", { exact: true }).click();
-  await panel.getByText("index.html", { exact: true }).click();
+  await panel.getByRole("tab", { name: "Fichiers" }).click();
+  await panel.locator(".tree").getByText("index.html", { exact: true }).click();
   await expect(page.locator(".monaco-editor .view-lines")).toContainText(
     "Bienvenue",
   );
-  await panel.getByText("Terminal", { exact: true }).click();
+  await panel.getByRole("tab", { name: "Terminal" }).click();
   await expect(page.locator(".xterm")).toBeVisible();
-  page.on("dialog", (dialog) => dialog.accept());
   await page.getByText("Annuler par revert").click();
-  await expect(page.locator("h2")).toContainText("Annuler");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Préparer le revert" })
+    .click();
+  await expect(page.locator("h2.bubble")).toContainText("Annuler");
   await expect(page.getByText("Annuler par revert")).toBeVisible();
-  await panel.getByText("Diff", { exact: true }).click();
+  await page.getByLabel("Diff, fichiers, graphe et terminal").click();
+  await panel.getByRole("tab", { name: "Diff" }).click();
   await expect(page.getByText("+<h1>Bonjour</h1>")).toBeVisible();
 });
 test("mobile chat, reload, graph, theme and PWA", async ({
@@ -61,32 +78,32 @@ test("mobile chat, reload, graph, theme and PWA", async ({
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
-  await page.getByText("Entrer dans le studio").click();
   await expect(page.getByText("Modifier le titre")).toBeVisible();
   await page.waitForTimeout(600);
   await page.screenshot({ path: testInfo.outputPath("mobile.png") });
   expect(await page.evaluate(() => document.body.scrollWidth)).toBe(390);
   await page.getByLabel("Menu").click();
-  await page.getByText("Fournisseurs IA").click();
-  await expect(page.getByRole("dialog")).toBeVisible();
-  await page.getByLabel("Fermer", { exact: true }).click();
-  await page.getByLabel("Masquer le panneau").click();
-  await page.getByLabel("Changer le thème").click();
+  await page.getByRole("button", { name: /Paramètres/ }).click();
+  const settings = page.getByRole("dialog");
+  await expect(settings).toBeVisible();
+  await settings.getByRole("button", { name: "Clair" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await page.getByLabel("Changer le thème").click();
+  await settings.getByRole("button", { name: "Sombre" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByLabel("Fermer", { exact: true }).click();
   await page
     .getByLabel("Mission", { exact: true })
     .fill("Remplace Bonjour par Bienvenue sur Kodo");
   await page.getByLabel("Lancer la mission").click();
   await page.waitForURL(/job=/);
   await page.reload();
-  await page.getByText("Entrer dans le studio").click();
   await expect(page.getByText("Annuler par revert")).toBeVisible();
-  await page.getByText("Graphe", { exact: true }).click();
+  await page.getByLabel("Diff, fichiers, graphe et terminal").click();
+  await page.getByRole("tab", { name: "Graphe" }).click();
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
   await page.waitForTimeout(600);
   await page.screenshot({ path: testInfo.outputPath("mobile-graph.png") });
-  await page.locator("nav").getByText("Diff").click();
+  await page.getByRole("tab", { name: "Diff" }).click();
   await expect(page.getByText("+<h1>Bienvenue sur Kodo</h1>")).toBeVisible();
   const job = await (
     await request.get(
@@ -104,8 +121,11 @@ test("mobile chat, reload, graph, theme and PWA", async ({
     }),
     contentType: "application/json",
   });
-  expect(
-    (await (await request.get("/manifest.webmanifest")).json()).display,
-  ).toBe("standalone");
+  const manifest = await (await request.get("/manifest.webmanifest")).json();
+  expect(manifest.display).toBe("standalone");
+  for (const icon of manifest.icons)
+    expect((await request.get(icon.src)).headers()["content-type"]).toBe(
+      "image/png",
+    );
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
 });

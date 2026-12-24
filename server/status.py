@@ -5,7 +5,7 @@ import time
 
 import httpx
 
-from . import store
+from . import gateway, hub, scm, store
 
 
 def supabase():
@@ -65,8 +65,6 @@ def _projects():
         return False, "PROJECTS manquante"
     base = raw.pop("*", None)
     if base and "installation" in base:
-        from . import scm
-
         if not scm.has_key():
             return bool(
                 raw
@@ -88,30 +86,88 @@ def _projects():
 
 
 def _models():
-    from .direct import gemini_models
-    key = os.getenv("GEMINI_API_KEY")
-    if not key:
+    """Key and catalogue only: a public page must never consume the inference quota."""
+    if not os.getenv("GEMINI_API_KEY"):
         return False, "GEMINI_API_KEY manquante"
     try:
-        names = gemini_models(key)
-        failures = []
-        for name in names[:4]:
-            response = httpx.post(
-                "https://generativelanguage.googleapis.com/v1beta/models/" + name + ":generateContent",
-                headers={"x-goog-api-key": key},
-                json={"contents": [{"parts": [{"text": "Reply OK"}]}], "generationConfig": {"maxOutputTokens": 256}},
-                timeout=6,
-            )
-            if response.is_success and any(p.get("text", "").strip() for c in response.json().get("candidates", []) for p in c.get("content", {}).get("parts", []) if not p.get("thought")):
-                return True, name + " · réponse vérifiée"
-            failures.append(name + " · HTTP " + str(response.status_code) if not response.is_success else name + " · réponse vide")
-            if response.status_code in (400, 401, 403):
-                break
-        return False, " ; ".join(failures)
+        return True, gateway.models()[0] + " accessible"
     except httpx.HTTPStatusError as exc:
-        return False, "Catalogue Gemini · HTTP " + str(exc.response.status_code)
+        return False, "Clé Gemini refusée · HTTP " + str(exc.response.status_code)
     except Exception as exc:
         return False, "Gemini · " + type(exc).__name__
+
+
+def _item(ident, label, state, detail):
+    return {
+        "id": ident,
+        "label": label,
+        "state": state,
+        "detail": detail,
+        "checked": int(time.time()),
+    }
+
+
+def _github(cfgs):
+    installs = {v["installation"] for v in cfgs.values() if "installation" in v}
+    if not scm.has_key() or not installs:
+        return _item("github", "GitHub", "DISCONNECTED", "GitHub App à configurer")
+    try:
+        perms = scm.granted(next(iter(installs)))
+    except httpx.HTTPStatusError as e:
+        code = e.response.status_code
+        state = "EXPIRED" if code in (401, 404) else "ERROR"
+        return _item("github", "GitHub", state, scm.explain(e))
+    except Exception as e:
+        return _item("github", "GitHub", "ERROR", scm.explain(e))
+    lacking = [
+        scm.NEEDED[k] for k in ("contents", "pull_requests") if perms.get(k) != "write"
+    ]
+    if lacking:
+        return _item(
+            "github",
+            "GitHub",
+            "INSUFFICIENT_PERMISSIONS",
+            "À accorder en lecture et écriture : " + ", ".join(lacking),
+        )
+    optional = [
+        name
+        for k, name in (("checks", "Checks"), ("deployments", "Deployments"))
+        if k not in perms
+    ]
+    return _item(
+        "github",
+        "GitHub",
+        "CONNECTED",
+        f"{len(cfgs)} dépôt(s)"
+        + (
+            " · facultatif, absent : " + ", ".join(optional) + " (lecture)"
+            if optional
+            else ""
+        ),
+    )
+
+
+def integrations(user):
+    """Each state comes from a live call made for this request."""
+    if store.demo():
+        return [_item("git", "Git local", "CONNECTED", "Aucun service externe en démo")]
+    cfgs = store.projects(user)
+    db_ok, db_detail = _ping_database()
+    q_ok, q_detail = _ping_redis()
+    m_ok, m_detail = _models()
+    out = [
+        _github(cfgs),
+        _item("gemini", "Google Gemini", "CONNECTED" if m_ok else "ERROR" if os.getenv("GEMINI_API_KEY") else "DISCONNECTED", m_detail),
+        _item("supabase", "Supabase Auth et PostgreSQL", "CONNECTED" if db_ok else "ERROR", db_detail),
+        _item("redis", "Redis", "CONNECTED" if q_ok else "ERROR", q_detail),
+    ]  # fmt: skip
+    seen = set()
+    for repo, cfg in cfgs.items():
+        for c in hub.listing(user, repo) if cfg.get("connections") else []:
+            if (repo, c["name"]) not in seen:
+                seen.add((repo, c["name"]))
+                out.append(hub.check(user, repo, c["name"], cfg))
+    return out
 
 
 def report():
@@ -119,57 +175,38 @@ def report():
     url, anon = supabase()
     beat = store.last_beat()
     worker_ok = beat and time.time() - beat < 90
-    if store.direct_mode() and not store.persistent():
-        from . import scm
-
-        worker = _check(
-            "worker",
-            "Analyse directe · sans GitHub Actions",
-            False,
-            "Lecture et brouillons · tests Docker et publication indisponibles"
-            if scm.has_key()
-            else "GitHub App à configurer",
-            "worker",
-            required=False,
-        )
-    elif os.getenv("KODO_RUNNER") == "github" and not demo:
-        from . import scm
-
-        absent = [
-            k
-            for k in ("GITHUB_APP_ID", "KODO_RUNNER_REPO", "KODO_RUNNER_INSTALLATION")
-            if not os.getenv(k)
-        ] + ([] if scm.has_key() else ["GITHUB_PRIVATE_KEY"])
-        if absent:
-            ready, detail = False, ", ".join(absent) + " manquante(s)"
-        else:
-            try:
-                lacking = scm.missing(os.environ["KODO_RUNNER_INSTALLATION"])
-            except Exception as e:
-                lacking, detail = None, scm.explain(e)
-            if lacking is None:
-                ready = False
-            elif lacking:
-                ready = False
-                detail = (
-                    "Permissions GitHub App à accorder : "
-                    + ", ".join(lacking)
-                    + " (Read and write)"
-                )
-            else:
-                ready = True
-                detail = (
-                    "En cours d’exécution"
-                    if worker_ok
-                    else "Gratuit · démarre à chaque mission"
-                )
+    runtime = store.runtime()
+    if runtime["mode"] == "docker" and not worker_ok:
+        try:
+            lacking = scm.missing(os.environ["KODO_RUNNER_INSTALLATION"])
+            ready = not lacking
+            detail = (
+                "Gratuit · démarre à chaque mission"
+                if ready
+                else "Permissions GitHub App à accorder : "
+                + ", ".join(lacking)
+                + " (Read and write)"
+            )
+        except KeyError as e:
+            ready, detail = False, e.args[0] + " manquante"
+        except Exception as e:
+            ready, detail = False, scm.explain(e)
         worker = _check(
             "worker", "Worker GitHub Actions", ready, detail, "worker", required=False
+        )
+    elif runtime["mode"] == "direct":
+        worker = _check(
+            "worker",
+            "Exécution de commandes",
+            False,
+            runtime["detail"],
+            "worker",
+            required=False,
         )
     else:
         worker = _check(
             "worker",
-            "Worker Docker",
+            "Worker",
             worker_ok,
             "Actif" if worker_ok else "Aucun signal · lancer python -m server.worker",
             "worker",
@@ -181,7 +218,7 @@ def report():
             _check("database", "Base de données", True, "SQLite locale"),
             _check("queue", "File de tâches", True, "File locale"),
             _check("projects", "Dépôts", True, "local/bonjour · Git local"),
-            _check("models", "Fournisseurs IA", True, "Remplacements déterministes"),
+            _check("models", "Modèle IA", True, "Remplacements déterministes"),
             _check(
                 "github", "GitHub", True, "Git local · aucun envoi", "worker", False
             ),
@@ -192,8 +229,6 @@ def report():
         q_ok, q_detail = _ping_redis()
         p_ok, p_detail = _projects()
         m_ok, m_detail = _models()
-        from . import scm
-
         gh = bool(os.getenv("GITHUB_APP_ID"))
         gh_detail = (
             "App ID et clé présents"
@@ -212,7 +247,7 @@ def report():
             _check("database", "Base de données", db_ok, db_detail),
             _check("queue", "File de tâches", q_ok, q_detail),
             _check("projects", "Dépôts", p_ok, p_detail),
-            _check("models", "Fournisseurs IA", m_ok, m_detail, required=False),
+            _check("models", "Gemini", m_ok, m_detail),
             _check(
                 "github",
                 "GitHub App",

@@ -1,12 +1,9 @@
-# Kodo worker: runs missions, then launches each check in a sibling container
-# through the host Docker socket (network off, read-only, no capabilities).
+# Kodo worker: runs missions and starts one disposable container per mission
+# through the host Docker socket. Mission containers never receive that socket.
 FROM python:3.12-slim
 COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
-RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates \
- && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY requirements.txt requirements-worker.txt ./
-RUN pip install --no-cache-dir -r requirements-worker.txt
+COPY requirements.txt kodo.json ./
+RUN pip install --no-cache-dir -r requirements.txt
 COPY server ./server
 CMD ["python", "-m", "server.worker"]

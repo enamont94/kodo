@@ -197,6 +197,37 @@ def listing(user, repo):
     return result
 
 
+def check(user, repo, name, cfg):
+    """Live state of a saved connection."""
+    spec = cfg["connections"][name]
+    saved = store.setting(user, key(repo, name))
+
+    def item(state, detail):
+        return {
+            "id": key(repo, name),
+            "label": f"{name} · {repo}",
+            "state": state,
+            "detail": detail,
+            "checked": int(time.time()),
+        }
+
+    if not saved:
+        return item("DISCONNECTED", "Aucune clé enregistrée")
+    if saved["policy"] != fingerprint(spec):
+        return item("EXPIRED", "Politique modifiée : reconnectez le service")
+    try:
+        token = vault().decrypt(saved["sealed"].encode()).decode()
+        return item(
+            "CONNECTED", f"{len(discover(spec, headers(spec, token)))} lecture(s)"
+        )
+    except httpx.HTTPStatusError as e:
+        code = e.response.status_code
+        state = {401: "EXPIRED", 403: "INSUFFICIENT_PERMISSIONS"}.get(code, "ERROR")
+        return item(state, f"HTTP {code}")
+    except Exception as e:
+        return item("ERROR", type(e).__name__)
+
+
 def context(j, cfg):
     facts = {}
     for service_name, spec in cfg.get("connections", {}).items():
@@ -258,8 +289,12 @@ def webhook(name, stamp, signature, body):
         raise HTTPException(403)
     if not store.queue().set("kodo:webhook:" + expected, 1, nx=True, ex=610):
         raise HTTPException(409)
-    data = json.loads(body)
-    j = store.get(data["job"])
+    try:
+        data = json.loads(body)
+        data["job"], data["sha"], data["state"]
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(422) from None
+    j = store.get(str(data["job"]))
     if (
         not j
         or j["repo"] != cfg["repo"]
