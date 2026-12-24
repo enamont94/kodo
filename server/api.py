@@ -282,6 +282,12 @@ class Mission(BaseModel):
     services: list[str] = Field(default_factory=list, max_length=10)
 
 
+def consented(user, repo, cfg):
+    """412 makes the interface ask, then send the same request again."""
+    if not store.shared(user, repo, cfg):
+        raise HTTPException(412, "Autorisez d’abord Gemini à lire ce dépôt.")
+
+
 @app.post("/jobs")
 def create(m: Mission, tasks: BackgroundTasks, user=Depends(auth)):
     cfg = project(user, m.repo)
@@ -292,8 +298,7 @@ def create(m: Mission, tasks: BackgroundTasks, user=Depends(auth)):
         raise HTTPException(422, "Secret potentiel détecté. Retirez-le de la demande.")
     if any(n not in cfg.get("connections", {}) for n in m.services):
         raise HTTPException(403, "Service interdit")
-    if not store.shared(user, m.repo, cfg):
-        raise HTTPException(412, "Autorisez d’abord Gemini à lire ce dépôt.")
+    consented(user, m.repo, cfg)
     data = m.model_dump(exclude={"model"})
     prev = None
     if m.parent:
@@ -486,6 +491,8 @@ TRANSITIONS = {
 def act(action: str, tasks: BackgroundTasks, j=Depends(owned)):
     s = j["state"]
     cfg = project(j["owner"], j["repo"])
+    if action in ("retry", "resume", "rebase") and not j.get("rollback"):
+        consented(j["owner"], j["repo"], cfg)
     if action in ("refresh", "close"):
         if store.demo() or not j.get("pr") or s not in ("pr_open", "merged"):
             raise HTTPException(409, "Aucune pull request à consulter")

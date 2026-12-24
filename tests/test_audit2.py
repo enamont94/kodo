@@ -433,3 +433,18 @@ def test_a_rejection_covers_the_drafts_it_was_built_on(client, fake, action):
         again = follow(client, fake, ["Bonjour."], second)
         assert state(client, again)["state"] == "answered"
     assert not store.get(again).get("seed")
+
+
+@pytest.mark.parametrize("before,action", [("paused", "resume"), ("failed", "retry")])
+def test_an_older_mission_asks_for_consent_again(client, fake, before, action):
+    """Seen on a real iPhone: a mission paused before consent existed failed forever."""
+    i = ask(client)
+    client.post("/consent", json={"repo": "org/project", "share": False})
+    store.change(store.get(i), before)
+    assert client.post(f"/jobs/{i}/{action}").status_code == 412
+    assert state(client, i)["state"] == before
+    client.post("/consent", json={"repo": "org/project", "share": True})
+    again = client.post(f"/jobs/{i}/{action}").json()["id"]
+    fake.turns = ["Bonjour."]
+    worker.run(again)
+    assert state(client, again)["state"] == "answered"

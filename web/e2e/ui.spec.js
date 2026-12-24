@@ -683,3 +683,26 @@ deleted file mode 100644
   await expect(page.getByText("Supprimé").first()).toBeAttached();
   await expect(page.getByText("Ajouté").first()).toBeAttached();
 });
+
+test("[API simulée] réessayer sans autorisation ouvre l’accord puis relance", async ({
+  page,
+}) => {
+  const failed = job({
+    state: "failed",
+    error: "Lecture du dépôt par Gemini non autorisée. Autorisez-la, puis relancez.",
+  });
+  const server = await mock(page, {
+    studio: studio({}, false),
+    jobs: { [ID]: failed },
+    post: (path, body, s) =>
+      path.endsWith("/retry") && !Object.values(s.studio.projects)[0].shared
+        ? { status: 412, body: { detail: "Autorisez d’abord Gemini" } }
+        : undefined,
+  });
+  await page.goto("/?job=" + ID);
+  await page.getByRole("button", { name: "Réessayer" }).click();
+  await page.getByText("Autoriser ce dépôt").click();
+  await expect
+    .poll(() => server.calls.map((c) => c[0]))
+    .toEqual([`/jobs/${ID}/retry`, "/consent", `/jobs/${ID}/retry`]);
+});
