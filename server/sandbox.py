@@ -69,6 +69,10 @@ PYPROJECT = "kodo-pyproject.txt"
 PACKAGE = re.compile(
     r"[A-Za-z0-9][\w.-]*(?:\[[\w,. -]+\])?\s*(?:[<>=!~][\w.*+!<>=~, -]*)?(?:;[^@/\\]*)?"
 )
+# A version range, a tag, a local folder or an alias of a registry package.
+NPM_SPEC = re.compile(
+    r"(?:npm:(?:@[\w.-]+/)?[\w.-]+(?:@|$))?[\w.^~<>=|*+ \t-]*|(?:file|link):[\w./@-]*|\$[\w./@-]+"
+)
 CHECKS = re.compile(
     r"(?i)(?:^|/)(?:tests?|__tests__|e2e|spec)/|(?:^|/)(?:test_[^/]*|conftest)\.py$|_test\.\w+$|\.(?:test|spec)\.\w+$"
     r"|(?:^|/)(?:pytest\.ini|tox\.ini|setup\.cfg|(?:jest|vitest|playwright)\.config\.\w+)$"
@@ -110,18 +114,13 @@ class Sandbox:
         self.name = "kodo-" + self.job + ("-" + owner[:8] if owner else "")
         self.ws, self.guard, self.emit = ws, guard, emit
         self.image = cfg.get("runner_image") or os.getenv("KODO_IMAGE", IMAGE)
-        self.sent = None
+        self.sent, self.skipped = None, []
 
     def start(self):
         remove("kodo-job=" + self.job)  # this one, or a lost worker's
         self.sent = None
-        try:
-            files = self.manifests()
-        except ValueError as e:
-            self._run("none")
-            self.sync()
-            return 1, str(e)
-        setup = self.setup_command()
+        files = self.manifests()
+        setup = self.setup_command(files)
         self._run("bridge" if setup else "none")
         code, text = 0, "Aucune dépendance à installer"
         if setup:
@@ -148,7 +147,9 @@ class Sandbox:
             finally:
                 self._docker("network", "disconnect", "-f", "bridge", self.name)
         self.sync()
-        return code, text
+        if setup:
+            text = f"$ {setup}\n{text}"
+        return code or bool(self.skipped), "\n".join(self.skipped + [text])
 
     def _run(self, network):
         subprocess.run(
@@ -178,73 +179,113 @@ class Sandbox:
             return None
 
     def manifests(self):
-        """Files needed to install, reduced to plain registry packages."""
-        out = {}
+        """Files needed to install, reduced to plain registry packages. What cannot be
+        installed is noted in `skipped`; the rest of the project still is."""
+        out, self.skipped = {}, []
         for d in DIRS:
-            lock, package = (
-                self._base(d + "package-lock.json"),
-                self._base(d + "package.json"),
-            )
-            if lock and package:
-                try:
-                    packages = dict(json.loads(lock)["packages"])
-                    if not packages.get(""):
-                        raise ValueError()
-                except (ValueError, KeyError, TypeError):
-                    raise ValueError(
-                        "package-lock.json illisible ou trop ancien"
-                    ) from None
-                for name, p in packages.items():
-                    if not isinstance(p, dict):
-                        raise ValueError("package-lock.json illisible")
-                    # The project itself and its workspaces come from the repository.
-                    if p.get("link") or "node_modules/" not in name:
-                        continue
-                    if p.get("inBundle"):
-                        continue
-                    if not str(p.get("resolved")).startswith(REGISTRY):
-                        raise ValueError(
-                            f"Dépendance npm hors du registre public : {name}"
-                        )
-                out[d + "package-lock.json"], out[d + "package.json"] = lock, package
-                for path in self.ws.paths():
-                    if path.startswith(d) and path.endswith("/package.json"):
-                        out[path] = self._base(path) or "{}"
-            elif package and self._declares(package):
-                raise ValueError(NO_LOCK)
-        for f in REQUIREMENTS:
-            if self._base(f) is not None:
-                out[f] = "\n".join(self._requirements(f)) + "\n"
-        rows = self._pyproject()
-        if rows:
-            out[PYPROJECT] = "\n".join(rows) + "\n"
+            try:
+                out |= self._npm(d)
+            except ValueError as e:
+                self.skipped.append(str(e))
+        try:
+            reqs = [f for f in REQUIREMENTS if self._base(f) is not None]
+            rows = {f: self._requirements(f) for f in reqs}
+            # requirements.txt, when there is one, is how the project is installed.
+            if not reqs:
+                rows = {PYPROJECT: self._pyproject()}
+            out |= {f: "\n".join(r) + "\n" for f, r in rows.items() if r}
+        except ValueError as e:
+            self.skipped.append(str(e))
         return out
 
-    @staticmethod
-    def _declares(package):
+    def _npm(self, d):
+        lock, package = (
+            self._base(d + "package-lock.json"),
+            self._base(d + "package.json"),
+        )
+        if not package:
+            return {}
         try:
-            p = json.loads(package)
-            return bool(p.get("dependencies") or p.get("devDependencies"))
-        except (ValueError, AttributeError):
-            return False
+            root = json.loads(package)
+            wanted = root.get("dependencies") or root.get("devDependencies")
+            if not lock:
+                if wanted:
+                    raise ValueError(NO_LOCK)
+                return {}
+            packages = dict(json.loads(lock)["packages"])
+            if not packages.get(""):
+                raise KeyError("")
+            for name, p in packages.items():
+                url, version = p.get("resolved"), p.get("version")
+                if p.get("link"):
+                    continue
+                installed = "node_modules/" in name and not p.get("inBundle")
+                if (
+                    (url or installed) and not str(url).startswith(REGISTRY)
+                ) or not re.fullmatch(r"v?\d[\w.+-]*", str(version or "0")):
+                    raise ValueError(f"Dépendance npm hors du registre public : {name}")
+                self._specs(p)
+            out = {d + "package-lock.json": lock, d + "package.json": package}
+            for path in self.ws.paths():
+                if path.startswith(d) and path.endswith("/package.json"):
+                    out[path] = self._base(path) or "{}"
+            for path, body in out.items():
+                if path.endswith("package.json"):
+                    self._specs(json.loads(body))
+            return out
+        except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+            raise ValueError(f"{d}package-lock.json illisible ou trop ancien") from None
+
+    def _specs(self, package):
+        """npm also downloads from a URL or a git address given as a version."""
+
+        def walk(value):
+            if isinstance(value, dict):
+                for v in value.values():
+                    walk(v)
+            elif isinstance(value, str) and not NPM_SPEC.fullmatch(value):
+                raise ValueError(
+                    "Dépendance npm hors du registre public : " + value[:80]
+                )
+
+        for key in ("dependencies", "devDependencies", "optionalDependencies",
+                    "peerDependencies", "overrides"):  # fmt: skip
+            walk(package.get(key) or {})
 
     def _pyproject(self):
         """Dependencies of pyproject.toml, with its test and dev groups."""
         try:
             data = tomllib.loads(self._base("pyproject.toml") or "")
             project = data.get("project", {})
-            groups = [project.get("dependencies", [])]
-            for table in (
-                project.get("optional-dependencies", {}),
-                data.get("dependency-groups", {}),
-            ):
-                groups += [
-                    table.get(k, []) for k in ("test", "tests", "testing", "dev")
-                ]
-            rows = [r.strip() for g in groups for r in g if isinstance(r, str)]
+            extras = project.get("optional-dependencies", {})
+            groups = data.get("dependency-groups", {})
+            own = re.sub(r"[-_.]+", "-", project.get("name", "")).lower()
+            rows, seen = [], set()
+
+            def add(table, key):
+                if (id(table), key) in seen:
+                    return
+                seen.add((id(table), key))
+                for row in table.get(key, []):
+                    if isinstance(row, dict):
+                        add(groups, row.get("include-group"))
+                        continue
+                    m = re.match(r"\s*([\w.-]+)\s*(?:\[([^\]]*)\])?", row)
+                    if m and own and re.sub(r"[-_.]+", "-", m[1]).lower() == own:
+                        # `me[test]`: the project's own extras, never a public package.
+                        for extra in (m[2] or "").split(","):
+                            add(extras, extra.strip())
+                    else:
+                        rows.append(row.strip())
+
+            add(project, "dependencies")
+            for key in ("test", "tests", "testing", "dev"):
+                add(extras, key)
+                add(groups, key)
+            poetry = data.get("tool", {}).get("poetry", {}).get("dependencies")
         except (tomllib.TOMLDecodeError, AttributeError, TypeError):
             raise ValueError("pyproject.toml illisible") from None
-        if data.get("tool", {}).get("poetry", {}).get("dependencies") and not rows:
+        if poetry and not rows:
             raise ValueError("Dépendances Poetry non prises en charge")
         for row in rows:
             if not PACKAGE.fullmatch(row):
@@ -288,15 +329,15 @@ class Sandbox:
             if p.endswith("package.json") and _scripts(self._base(p)) != _scripts(self.ws.changes[p])
         ]  # fmt: skip
 
-    def setup_command(self):
+    @staticmethod
+    def setup_command(files):
         """Fixed commands, never taken from the repository. No lifecycle script runs."""
         cmds = [
             f"(cd ./{d} && npm ci --ignore-scripts --no-audit --no-fund --registry={REGISTRY})"
             for d in DIRS
-            if self._base(d + "package-lock.json") and self._base(d + "package.json")
+            if d + "package-lock.json" in files
         ]
-        reqs = [f for f in REQUIREMENTS if self._base(f) is not None]
-        reqs += [PYPROJECT] if self._pyproject() else []
+        reqs = [f for f in (*REQUIREMENTS, PYPROJECT) if f in files]
         if reqs:
             cmds.append(
                 "python3 -m venv --system-site-packages .kodo-venv && pip install -q --only-binary=:all: "
@@ -356,6 +397,11 @@ class Sandbox:
                     if body is not None:
                         info = tarfile.TarInfo(rel)
                         info.size = len(body.encode())
+                        # Edits keep the mode; only a deleted file has to be guessed.
+                        script = body.startswith("#!")
+                        gone = not (self.ws.root / rel).is_file()
+                        runs = script if gone else self.ws.executable(rel)
+                        info.mode = 0o755 if runs else 0o644
                         tar.addfile(info, io.BytesIO(body.encode()))
             buf.seek(0)
             gone = [
@@ -420,24 +466,24 @@ class Sandbox:
             text += f"\n[Interrompu après {int(limit)} s]"
         return code, text
 
-    def tests(self, cfg):
-        """Test commands: project policy first, then what the repository declares."""
+    def tests(self, cfg, base=False):
+        """Test commands: project policy first, then what the repository declares,
+        now or at the base commit."""
         if cfg.get("test_commands"):
             return list(cfg["test_commands"])
         root, cmds = self.ws.root, []
         for d in DIRS:
             f = root / d / "package.json"
-            if not f.is_file():
-                continue
-            try:
-                scripts = json.loads(f.read_text()).get("scripts", {})
-            except (ValueError, AttributeError):
-                continue
+            if base:
+                body = self._base(d + "package.json")
+            else:
+                body = f.read_text() if f.is_file() else None
+            scripts = _scripts(body) or {}
             for s in ("typecheck", "lint", "test"):
                 body = str(scripts.get(s, ""))
                 if body and "no test specified" not in body:
                     cmds.append((f"cd {d} && " if d else "") + "npm run " + s)
-        if self.python():
+        if self.python() or base:
             cmds.append("python -m pytest -q -p no:cacheprovider")
         return cmds
 

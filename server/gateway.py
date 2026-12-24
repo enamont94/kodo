@@ -32,7 +32,7 @@ SECRET = re.compile(
 # A key may sit in a string literal, indented or in a diff: its body never holds
 # parentheses or brackets, so the mask cannot swallow neighbouring code.
 KEY_BLOCK = re.compile(
-    PEM + r"(?:[A-Za-z0-9+/=\s\\\"',:-]{0,8000}?-----END [A-Z0-9 ]{0,40}-----"
+    PEM + r"(?:[A-Za-z0-9+/=\s\\\"',:-]{0,5000}?-----END [A-Z0-9 ]{0,40}-----"
     r"|(?:[\s\"'+\\nr]{0,12}[A-Za-z0-9+/=]{20,100})*)"
 )
 # `password = "literal"` style assignments: masked before leaving, never blocking.
@@ -41,20 +41,26 @@ ASSIGNED = re.compile(
     r"(?i)((?:passw(?:or)?d|passphrase|secret|api[_-]?key|token|private[_-]?key|access[_-]?key|credential"
     r"|(?<![a-z])(?:pass|pwd)(?![a-z]))[\w.-]{0,40}"
     r"['\"]?(?:[ \t]{0,4}:[ \t]{0,4}[\w.\[\]|?]{1,40}(?=[ \t]{0,4}=))?[ \t]{0,16}(?::=|=>|[:=])[ \t]{0,16})"
-    r"(?:(['\"])([^'\"\s]{8,200})\2|(?!\$)([^\s'\"(){}\[\],;<>]{8,200})(?=[ \t\r]{0,32}(?:#.*)?$))",
+    r"(?:(['\"])([^'\"\s]{8,200})\2|(?!\$)([^\s'\"(){}\[\],;<>]{8,200})(?=[ \t\r]{0,32}(?:#.*|;[ \t\r]{0,8})?$))",
     re.MULTILINE,
 )
 # PHP define('DB_PASSWORD', '…'), XML <password>…</password>, a passphrase with spaces.
 OTHERS = [
     re.compile(r"(?i)(define\([ \t]{0,8}['\"]\w{0,40}(?:PASS|SECRET|KEY|TOKEN|SALT)\w{0,40}['\"][ \t]{0,8},[ \t]{0,8}['\"])([^'\"\n]{6,200})(?=['\"])"),
     re.compile(r"(?i)(<[\w:.-]{0,40}(?:password|passwd|secret|token|api_?key)[\w:.-]{0,20}>)([^<\s]{6,200})(?=</)"),
+    re.compile(r"(?im)^([ \t]{0,16}(?:ENV|ARG)[ \t]{1,8}\w{0,40}(?:PASS|PASSWORD|SECRET|TOKEN|API_KEY)[ \t]{1,8})([^\s$]{6,200})"),
+    re.compile(r"(?i)(--(?:password|token|secret|api-key)[ =]['\"]?)([^\s$'\"<{\[-][^\s'\"]{5,200})"),
+    re.compile(r"(?i)((?:identified by|password)[ \t]{1,8}')([^'\n]{6,200})(?=')"),
     re.compile(r"(?i)(passphrase['\"]?[ \t]{0,8}[:=][ \t]{0,8}['\"])([^'\"\n]{8,200})(?=['\"])"),
 ]  # fmt: skip
+# generate_token2, tokens.next1
+IDENTIFIER = re.compile(r"[A-Za-z]+(?:[_.][A-Za-z]+)+\d{0,2}")
 MASK = "[SECRET MASQUÉ]"
 KEPT = "[SECRET INCHANGÉ]"
 # Default credentials of local databases, not secrets.
 DEV_URL = re.compile(
     r"://(\w{0,40}):(?:\1|postgres|password|secret|root|admin|user|test|example|changeme|guest)@"
+    r"(?:127\.0\.0\.1|[\w-]{1,60})(?![\w.-])"
 )
 
 
@@ -67,7 +73,7 @@ def _filter(text, found):
         return MASK + "\n" * m[0].count("\n")
 
     def known(m):
-        if DEV_URL.fullmatch(m[0]):
+        if DEV_URL.match(m.string, m.start()):
             return m[0]
         found(m[0])
         return MASK
@@ -77,11 +83,15 @@ def _filter(text, found):
         # `token = user.token` is code, `PASSWORD=hunter` (no spaces) is a setting.
         env_style = re.search(r"\w=$", m[1]) and "." not in value
         if (
-            not m[2]
-            and not env_style
-            and re.fullmatch(r"[A-Za-z_][\w.]*", value)
-            and not re.search(r"\d", value)
-        ) or (value.isdigit() and re.match(r"(?i)tokens?\W", m[1])):
+            (
+                not m[2]
+                and not env_style
+                and re.fullmatch(r"[A-Za-z_][\w.]*", value)
+                and not re.search(r"\d", value)
+            )
+            or (not m[2] and not env_style and IDENTIFIER.fullmatch(value))
+            or (value.isdigit() and re.match(r"(?i)tokens?\W", m[1]))
+        ):
             return m[0]
         if MASK not in value:
             found(value)
@@ -112,15 +122,23 @@ def secrets(text):
 
 def clean(s, known=""):
     """Refuse a credential, except one that `known` (the original file) already holds."""
-    known = known or ""
-    keys = [m[0] for m in KEY_BLOCK.finditer(s)]
-    others = [
-        m[0] for m in SECRET.finditer(KEY_BLOCK.sub("", s))
-        if not DEV_URL.fullmatch(m[0])
-    ]  # fmt: skip
+    known, keys = known or "", []
+
+    def key(m):
+        # The header alone, as code that recognises keys has it, or the key itself.
+        keys.extend(re.findall(r"[A-Za-z0-9+/=]{40,}", m[0]) or [m[0].split("\n")[0]])
+        return ""
+
+    rest = KEY_BLOCK.sub(key, s)
+    others = [m[0] for m in SECRET.finditer(rest) if not DEV_URL.match(rest, m.start())]
     if any(value not in known for value in keys + others):
         raise ValueError("Contenu sensible refusé")
     return s
+
+
+KEY_ROW = re.compile(
+    r"[\"'+ ]{0,8}(?:[A-Za-z0-9+/=]+|-----END [A-Z0-9 ]*-----|(?:Proc-Type|DEK-Info): .*)(?:\\[nr])*[\"'+,; ]{0,8}"
+)
 
 
 def stream_filter(emit):
@@ -131,10 +149,12 @@ def stream_filter(emit):
         nonlocal inside
         rows = []
         for row in text.split("\n"):
-            if inside:
-                inside = 0 if "-----END" in row else inside - 1
-                row = MASK if row.strip() else row
-            elif re.search(PEM, row) and "-----END" not in row:
+            if inside and row.strip():
+                # Anything that does not look like the body of a key ends it.
+                body = KEY_ROW.fullmatch(row.strip()) is not None
+                inside = inside - 1 if body and "-----END" not in row else 0
+                row = MASK if body else row
+            elif not inside and re.search(PEM, row) and "-----END" not in row:
                 inside, row = 200, MASK
             rows.append(row)
         emit("\n".join(rows))

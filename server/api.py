@@ -322,15 +322,21 @@ def continue_from(prev, data, draft=True):
 
     Questions and failed attempts in between do not lose it. Returns the mission
     whose draft is taken over."""
-    first = prev
+    first, rejected = prev, False
     for _ in range(30):
         published = prev["state"] in ("merged", "publishing", "merging")
         if published or prev["owner"] != first["owner"] or prev["repo"] != data["repo"]:
             return None
         if not prev.get("ask"):
-            # Rejected or abandoned edits are not brought back by the mission itself.
-            changes = draft and (
-                (store.checkpoint(prev["id"]) or {}).get("changes") or prev.get("seed")
+            # A rejected draft, and those it was built on, never come back.
+            rejected = rejected or bool(prev.get("rejected"))
+            changes = (
+                not rejected
+                and draft
+                and (
+                    (store.checkpoint(prev["id"]) or {}).get("changes")
+                    or prev.get("seed")
+                )
             )
             mine = prev.get("sha")  # it published: its pull request holds the draft
             if changes and prev.get("base") and prev["state"] != "pr_open":
@@ -513,6 +519,8 @@ def act(action: str, tasks: BackgroundTasks, j=Depends(owned)):
             "rollback": j["id"],
         }
         return enqueue(data, j["owner"], tasks)
+    if action == "stop" and s == "review":
+        j["rejected"] = True
     if action == "rebase":
         if s != "review" or not j.get("conflict"):
             raise HTTPException(409, "Aucun conflit à résoudre")

@@ -6,7 +6,8 @@ Trois niveaux à ne pas confondre : **réel** (service tiers contacté), **inté
 |---|---|---|
 | Lecture d’un dépôt : branches, arbre, fichiers, archive | réel | réussi sur `enamont94/kodo` |
 | Prévisualisation Vercel : build, santé, PostgreSQL, Redis, GitHub App, catalogue Gemini | réel | réussi |
-| Moteur, reprise, quota, publication, conflits, retour arrière, isolation des comptes | intégration | 176 tests réussis, dont les régressions des deux audits |
+| Production : réveil planifié authentifié, écran de connexion au format iPhone (Chromium) | réel | réussi |
+| Moteur, reprise, quota, publication, conflits, retour arrière, isolation des comptes | intégration | 200 tests réussis, dont les régressions des deux audits |
 | Conteneur : tests réels, correction, réseau coupé, arrêt, nettoyage | intégration | réussi |
 | Interface mobile et ordinateur, Chromium | simulé | 22 tests réussis |
 | Démo locale complète, Chromium | intégration | 2 tests réussis |
@@ -20,4 +21,12 @@ Trois niveaux à ne pas confondre : **réel** (service tiers contacté), **inté
 - Worker sur GitHub Actions et sur un serveur dédié.
 - Firefox, WebKit et un véritable iPhone.
 
-Un audit indépendant a noté la première version 44/85 sur le backend. Ses constats P0 et P1 sont corrigés et couverts par [tests/test_audit.py](../tests/test_audit.py) ; ce fichier ne remplace pas un nouvel audit.
+## Audits indépendants
+
+| Version | Note | Suite |
+|---|---|---|
+| `fb6682c` | 44/85 (backend seul) | constats P0 et P1 corrigés, [tests/test_audit.py](../tests/test_audit.py) |
+| `1d1614a` | 61/100 | [tests/test_audit2.py](../tests/test_audit2.py) |
+| `a9745aa` | 68/100 | P1 et P2 corrigés ensuite, mêmes tests ; pas encore renoté |
+
+La version 1.0.0 exige 95/100 et des preuves réelles pour chaque ligne de « Non vérifié ». Elle n’est pas publiée.

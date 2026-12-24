@@ -199,9 +199,7 @@ class Mission:
                 self.j, ws, self.cfg, self.guard, lambda t: store.output(self.i, t),
                 self.lease.owner,
             )  # fmt: skip
-            with self.step(
-                "command", "Préparation du conteneur isolé", input=box.setup_command()
-            ) as out:
+            with self.step("command", "Préparation du conteneur isolé") as out:
                 self.box = box
                 code, text = box.start()
                 out["output"] = text[-2000:]
@@ -396,14 +394,6 @@ class Mission:
             return True
         self.phase("testing")
         box = self.sandbox(fresh=True)
-        if j.get("setup_error"):
-            # A red result would blame the change for a missing dependency.
-            j["tests"] = {
-                "status": "not_run",
-                "detail": "Installation des dépendances impossible :\n"
-                + j["setup_error"],
-            }
-            return True
         commands = box.tests(self.cfg)
         if not commands:
             j["tests"] = {
@@ -411,7 +401,7 @@ class Mission:
                 "detail": "Aucun test déclaré dans ce dépôt.",
             }
             return True
-        report, broken, passed, missing = [], [], 0, []
+        report, broken, passed = [], [], 0
         for command in commands:
             before = self.last
             try:
@@ -424,20 +414,20 @@ class Mission:
                     out["output"], out["proof"] = text[-2000:], "code " + str(code)
                     if code == 5 and "pytest" in command:
                         out["output"] = "Aucun test trouvé"
-                    elif code in (126, 127):
-                        missing.append(command)
                     elif code:
                         raise ValueError("code " + str(code))
             except ValueError:
                 broken.append((command, code, text))
             passed += code == 0
             report.append(f"$ {command} → code {code}")
-        if broken and self.ws.changes:
-            broken = self.compare(box, broken, missing)
+        broken, missing = self.compare(box, broken) if broken else ([], [])
         if missing:
             report.append(
-                "Outils ou dépendances absents du conteneur : " + ", ".join(missing)
+                "Impossible à vérifier dans ce conteneur, avant comme après le changement : "
+                + ", ".join(missing)
             )
+        if j.get("setup_error"):
+            report.append("Dépendances non installées :\n" + j["setup_error"])
         touched = box.changed_checks()
         if touched:
             report.append(
@@ -456,6 +446,7 @@ class Mission:
             else "passed"
             if passed and not missing
             else "not_run",
+            "edited": bool(touched),
             "detail": "\n".join(report + [b[-1500:] for b in broken]),
         }
         if not broken or moved or self.fixes >= MAX_FIXES:
@@ -473,31 +464,36 @@ class Mission:
         )  # fmt: skip
         return False
 
-    def compare(self, box, broken, missing):
-        """Run what failed on the base commit too: was it already failing?"""
-        out = []
+    def compare(self, box, broken):
+        """Run what failed on the base commit too. A failure is blamed on the change only
+        when the same command worked before, or did not exist."""
+        out, missing, codes = [], [], []
+        existed = box.tests(self.cfg, base=True)
         with self.step("test", "Même contrôle avant le changement") as step:
             box.wipe()
             box.sync(base=True)
-            codes = []
             for command, code, text in broken:
-                before, _ = box.exec(command, 300)
-                codes.append(before)
-                if code == before and "pytest" in command and code in (2, 3, 4):
-                    missing.append(command)  # nothing could even be collected
+                before = box.exec(command, 300)[0] if command in existed else None
+                codes.append("absente" if before is None else str(before))
+                # No tool, or pytest could not even collect the tests.
+                blocked = {126, 127} | ({2, 3, 4} if "pytest" in command else set())
+                if before and (self.j.get("setup_error") or {before, code} <= blocked):
+                    missing.append(command)
                     continue
                 note = (
-                    "échouait déjà avant ce changement"
+                    "commande absente avant ce changement"
+                    if before is None
+                    else "échouait déjà avant ce changement"
                     if before
                     else "réussissait avant ce changement"
                 )
                 out.append(
                     f"$ {command}\n[code de sortie {code} · {note}]\n{text[-6000:]}"
                 )
-            step["proof"] = "codes " + ", ".join(map(str, codes))
+            step["proof"] = "codes " + ", ".join(codes)
             box.wipe()
             box.sync()
-        return out
+        return out, missing
 
     def hand_over(self):
         j, ws = self.j, self.workspace()
@@ -592,7 +588,7 @@ class Mission:
                 else:
                     clash.append(path)
             j["base"] = j["origin"] = head
-            for k in ("rebase", "conflict", "sha"):
+            for k in ("rebase", "conflict", "sha", "diff", "files", "preview"):
                 j.pop(k, None)
             out["proof"], self.last = head, [out["id"]]
             if clash:

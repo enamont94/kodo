@@ -22,7 +22,8 @@
 - Le filtre de secrets bloquait du code ordinaire ; il cible maintenant des formats précis.
 - Une question ou un échec dans la discussion ne fait plus perdre la pull request ni le brouillon en cours.
 - En cas de conflit, « Mettre à jour » rejoue le changement sur la dernière version au lieu de laisser la mission bloquée.
-- Une dépendance absente n’est plus présentée comme un test en échec. Un échec antérieur au changement est signalé comme tel.
+- Une dépendance absente n’est plus présentée comme un test en échec. Chaque échec est comparé à la version d’avant le changement.
+- Un brouillon rejeté ne revient plus dans la suite de la discussion.
 - Les missions de plusieurs comptes passent à tour de rôle.
 - Un brouillon n’est plus perdu quand le quota s’épuise, qu’une mission échoue ou qu’elle est relancée.
 - Un worker remplacé ne peut plus modifier la mission de son successeur.

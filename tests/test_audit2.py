@@ -151,6 +151,11 @@ def test_a_worker_thread_survives_a_surprise(monkeypatch, client):
         'passphrase = "correct hunter2hunter2 staple"',
         "Authorization: Basic hunter2hunter2aa==",
         "AccountKey=" + "hunter2hunter2" * 5,
+        "password=hunter2hunter2;",
+        "ENV DB_PASSWORD hunter2hunter2",
+        "mysql --password hunter2hunter2 db",
+        "ALTER ROLE x PASSWORD 'hunter2hunter2'",
+        "postgres://admin:hunter2hunter2@db/x",
         "https://hooks.slack.com/services/T000/B000/hunter2hunter2",
     ],
 )
@@ -165,6 +170,7 @@ def test_more_credential_formats(text):
         ".sk-folding-cube-container-inner {}",
         "max_tokens=100000000",
         "token = user.token",
+        "token = generate_token2",
         "const compass = directionOfTravel1",
     ],
 )
@@ -203,14 +209,19 @@ def test_a_key_printed_slowly_stays_masked():
         {"": {"name": "x"}, "node_modules/a": {"version": "http://evil/x.tgz"}},
         {"": {"name": "x"}, "node_modules/a": {}},
         {"": {"name": "x"}, "node_modules/a": 3},
+        {
+            "": {"name": "x"},
+            "node_modules/a": {"inBundle": True, "version": "http://e/x"},
+        },
+        {"": {"name": "x"}, "vendor/a": {"resolved": "http://evil/x.tgz"}},
+        {"": {"name": "x", "dependencies": {"a": "http://evil/x.tgz"}}},
         {},
     ],
 )
 def test_npm_entries_must_name_the_public_registry(tmp_path, packages):
     lock = json.dumps({"packages": packages, "dependencies": {"a": {}}})
     b = box(tmp_path, {"package.json": "{}", "package-lock.json": lock})
-    with pytest.raises(ValueError):
-        b.manifests()
+    assert b.manifests() == {} and b.skipped
 
 
 def test_pyproject_dependencies_are_installed(tmp_path):
@@ -218,8 +229,9 @@ def test_pyproject_dependencies_are_installed(tmp_path):
         '[project]\ndependencies=["httpx>=0.2"]\n[dependency-groups]\ndev=["pytest"]\n'
     )
     b = box(tmp_path, {"pyproject.toml": body})
-    assert b.manifests()[sandbox.PYPROJECT] == "httpx>=0.2\npytest\n"
-    assert sandbox.PYPROJECT in b.setup_command()
+    files = b.manifests()
+    assert files[sandbox.PYPROJECT] == "httpx>=0.2\npytest\n"
+    assert sandbox.PYPROJECT in b.setup_command(files)
 
 
 @needs_docker
@@ -310,3 +322,114 @@ def test_a_pull_request_that_moved_can_be_updated(client, fake):
     files = fake.at(state(client, i)["head"])
     assert state(client, i)["state"] == "pr_open" and len(fake.pulls) == 1
     assert "other.py" in files and "# P2" in files["README.md"]
+
+
+def test_a_default_password_on_a_remote_host_is_a_secret():
+    url = "postgres://admin:password@10.2.3.4/prod"
+    assert "password" not in gateway.redact(url)
+
+
+@pytest.mark.parametrize("name", ["a", "node_modules/a"])
+def test_package_json_cannot_download_from_elsewhere(tmp_path, name):
+    lock = {"packages": {"": {"name": "x"}}}
+    package = {"dependencies": {name: "git+https://evil/x"}}
+    files = {"package.json": json.dumps(package), "package-lock.json": json.dumps(lock)}
+    b = box(tmp_path, files)
+    assert b.manifests() == {} and "evil" in b.skipped[0]
+
+
+def test_ordinary_npm_versions_are_accepted(tmp_path):
+    specs = ["^1.2.3", ">=1 <2 || 3.x", "latest", "npm:@s/b@^2", "*", "1.0.0-rc.1", "file:./packages/a"]  # fmt: skip
+    package = json.dumps({"dependencies": {f"p{n}": s for n, s in enumerate(specs)}})
+    entry = {"version": "1.2.3-beta.1+b", "resolved": sandbox.REGISTRY + "a.tgz"}
+    lock = json.dumps({"packages": {"": {"name": "x"}, "node_modules/a": entry}})
+    b = box(tmp_path, {"package.json": package, "package-lock.json": lock})
+    assert "package.json" in b.manifests(), b.skipped
+
+
+def test_own_extras_are_not_looked_up_on_pypi(tmp_path):
+    body = """[project]
+name = "Acme_Internal"
+dependencies = ["httpx"]
+[project.optional-dependencies]
+test = ["pytest"]
+dev = ["acme-internal[test]", "ruff"]
+"""
+    b = box(tmp_path, {"pyproject.toml": body})
+    assert b.manifests()[sandbox.PYPROJECT] == "httpx\npytest\nruff\n"
+
+
+def test_requirements_win_over_an_unsupported_pyproject(tmp_path):
+    poetry = '[tool.poetry.dependencies]\npython="^3.12"\n'
+    b = box(tmp_path, {"pyproject.toml": poetry, "requirements.txt": "httpx\n"})
+    assert list(b.manifests()) == ["requirements.txt"] and not b.skipped
+    b = box(tmp_path / "odd", {"pyproject.toml": "tool=1\n"})
+    assert b.manifests() == {} and b.skipped
+
+
+def test_terminal_output_after_a_lone_header_is_visible():
+    out = []
+    show = gateway.stream_filter(out.append)
+    show("k.py:1: -----BEGIN PRIVATE KEY-----\n12 passed in 0.3s\nok = 1\n")
+    assert "12 passed" in out[0]
+
+
+PY = {"a.py": "x=1\n", "test_a.py": "import a\ndef test(): assert a.x\n"}
+BUMP = [tool("edit_file", path="a.py", old="x=1", new="x=2")]
+
+
+def executed(client, fake, files, turn):
+    fake.refs["main"] = fake.commit(files)
+    fake.turns = [turn] + ["ok"] * 6
+    i = ask(client)
+    worker.run(i, executes=True)
+    j = state(client, i)
+    assert j["state"] == "review", j.get("error")
+    return j["tests"]
+
+
+@needs_docker
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"pyproject.toml": '[tool.poetry.dependencies]\npython="^3.12"\n'},
+        {"pyproject.toml": '[project]\nname="p"\ndependencies=["x @ git+https://e/b"]\n'},
+        {"package.json": '{"devDependencies":{"prettier":"3"}}'},
+    ],
+)  # fmt: skip
+def test_unsupported_dependencies_do_not_stop_the_mission(client, fake, extra):
+    tests = executed(client, fake, PY | extra, BUMP)
+    assert tests["status"] == "passed" and "non installées" in tests["detail"]
+
+
+SCRIPT = {"package.json": '{"scripts":{"test":"./t.sh"}}', "t.sh": "#!/bin/sh\nexit 0\n"}  # fmt: skip
+
+
+@needs_docker
+@pytest.mark.parametrize(
+    "files,call,note",
+    [
+        (SCRIPT, tool("edit_file", path="t.sh", old="exit 0", new="exit 1"), "réussissait avant"),
+        (SCRIPT, tool("delete_file", path="t.sh"), "réussissait avant"),
+        ({"package.json": '{"scripts":{}}'},
+         tool("edit_file", path="package.json", old="{}", new='{"test":"exit 3"}'), "absente avant"),
+    ],
+)  # fmt: skip
+def test_a_failure_is_compared_with_the_base(client, fake, files, call, note):
+    tests = executed(client, fake, files, [call])
+    assert tests["status"] == "failed" and note in tests["detail"], tests
+
+
+@pytest.mark.parametrize("action", ["message", "retry"])
+def test_a_rejection_covers_the_drafts_it_was_built_on(client, fake, action):
+    fake.turns = list(FIX)
+    draft = ask(client)
+    worker.run(draft)
+    second = follow(client, fake, README, draft)
+    client.post(f"/jobs/{second}/stop")
+    if action == "retry":
+        again = client.post(f"/jobs/{second}/retry").json()["id"]
+    else:
+        again = follow(client, fake, ["Bonjour."], second)
+        assert state(client, again)["state"] == "answered"
+    assert not store.get(again).get("seed")

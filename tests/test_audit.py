@@ -248,8 +248,9 @@ def box(tmp_path, files):
 )  # fmt: skip
 def test_only_registry_requirements(tmp_path, line):
     _, b = box(tmp_path, {"requirements.txt": "fastapi==0.1\n" + line + "\n"})
-    with pytest.raises(ValueError):
-        b.manifests()
+    # Nothing of this file reaches the installer, and the reason is reported.
+    assert b.manifests() == {} and len(b.skipped) == 1
+    assert b.setup_command({}) == ""
 
 
 def test_manifests_come_from_the_base_commit(tmp_path):
@@ -270,8 +271,7 @@ def test_manifests_come_from_the_base_commit(tmp_path):
         }
     }
     _, b = box(tmp_path / "n", {"package.json": "{}", "package-lock.json": json.dumps(lock)})  # fmt: skip
-    with pytest.raises(ValueError, match="registre"):
-        b.manifests()
+    assert b.manifests() == {} and "registre" in b.skipped[0]
 
 
 @needs_docker
@@ -301,7 +301,7 @@ def test_no_test_collected_is_not_a_failure(client, fake):
 @needs_docker
 def test_installed_dependencies_are_out_of_reach(tmp_path):
     ws, b = box(tmp_path, {"web/index.js": "1"})
-    b.setup_command = lambda: (
+    b.setup_command = lambda files: (
         "mkdir -p web/node_modules/x && echo good > web/node_modules/x/i && "
         "python3 -m venv --system-site-packages .kodo-venv && ls /work /work/web"
     )

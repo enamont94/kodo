@@ -29,7 +29,7 @@ export type FileChange = {
   additions: number;
   deletions: number;
 };
-export type Tests = { status: string; detail?: string };
+export type Tests = { status: string; detail?: string; edited?: boolean };
 export type PrStatus = {
   state?: string;
   mergeable?: boolean | string | null;
