@@ -204,7 +204,7 @@ export async function mock(page, initial = {}) {
       }
       return reply({ id: path.split("/")[2] });
     }
-    if (path === "/status") return reply(status);
+    if (path === "/status") return reply({ ...status, ...server.status });
     if (path === "/studio") return reply(server.studio);
     if (path === "/integrations")
       return reply({

@@ -33,6 +33,7 @@ test("routing, local commit, diff, preview, code and revert", async ({
   await page.getByRole("button", { name: /Paramètres/ }).click();
   await page.getByText("État des services").click();
   await expect(page.getByRole("heading", { name: "Connexion" })).toBeVisible();
+  // Already signed in: the diagnostics asked for in the settings are unfolded.
   await expect(page.locator('[data-check="database"].ok')).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("connect.png") });
   await page.getByText("Entrer dans le studio").click();

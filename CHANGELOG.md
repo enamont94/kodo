@@ -12,7 +12,7 @@
 - Intégration continue.
 
 ### Modifié
-- Interface découpée en composants et revue pour le mobile.
+- Interface découpée en composants et revue pour le mobile. L’écran de connexion présente le formulaire en premier, le diagnostic replié.
 - `/api/status` ne consomme plus d’inférence à chaque visite.
 - GitHub Actions n’est utilisé que si `KODO_ALLOW_ACTIONS=1`.
 

@@ -629,3 +629,27 @@ test("[API simulée] ordinateur : Entrée envoie, aucune erreur CSP", async ({
   // The sandboxed preview blocks its script: that report is expected.
   expect(problems.filter((p) => !/srcdoc|sandbox/i.test(p))).toEqual([]);
 });
+
+test.describe("petit téléphone", () => {
+  test.use({ viewport: { width: 320, height: 568 } });
+  test("[API simulée] connexion visible sans défiler, diagnostic replié", async ({
+    page,
+  }) => {
+    const auth = { url: "http://localhost:1", anon_key: "x" };
+    await mock(page, { status: { demo: false, auth } });
+    await page.goto("/");
+    const send = page.getByRole("button", { name: "Se connecter" });
+    await expect(send).toBeInViewport({ ratio: 1 });
+    await expect(page.getByLabel("Mot de passe")).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('[data-check="database"]')).toBeHidden();
+    await page.getByText("Services opérationnels").click();
+    await expect(page.locator('[data-check="database"]')).toBeVisible();
+    await fits(page);
+  });
+});
+test("[API simulée] service en panne : diagnostic ouvert", async ({ page }) => {
+  await mock(page, { status: { demo: false, ready: false } });
+  await page.goto("/");
+  await expect(page.getByText("Un service ne répond pas")).toBeVisible();
+  await expect(page.locator('[data-check="database"]')).toBeVisible();
+});

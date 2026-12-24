@@ -8,7 +8,7 @@ Trois niveaux à ne pas confondre : **réel** (service tiers contacté), **inté
 | Prévisualisation Vercel : build, santé, PostgreSQL, Redis, GitHub App, catalogue Gemini | réel | réussi |
 | Moteur, reprise, quota, publication, conflits, retour arrière, isolation des comptes | intégration | 134 tests réussis avec ceux de l’audit |
 | Conteneur : tests réels, correction, réseau coupé, arrêt, nettoyage | intégration | réussi |
-| Interface mobile et ordinateur, Chromium | simulé | 19 tests réussis |
+| Interface mobile et ordinateur, Chromium | simulé | 21 tests réussis |
 | Démo locale complète, Chromium | intégration | 2 tests réussis |
 
 ## Non vérifié
