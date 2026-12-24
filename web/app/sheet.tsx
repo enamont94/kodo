@@ -20,12 +20,22 @@ export function Sheet({
   size?: "" | "tall" | "wide";
   children?: React.ReactNode;
 }) {
+  // There is no Radix trigger: give the focus back to what opened the sheet.
+  const [opener] = useState(() =>
+    typeof document === "undefined"
+      ? null
+      : (document.activeElement as HTMLElement | null),
+  );
   return (
     <Dialog.Root open={open} onOpenChange={(v) => !v && close()}>
       <Dialog.Portal>
         <Dialog.Overlay className="shade" />
         <Dialog.Content
           className={"sheet " + size}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            if (opener?.isConnected) opener.focus();
+          }}
           {...(description ? {} : { "aria-describedby": undefined })}
         >
           <div className="sheetHead">

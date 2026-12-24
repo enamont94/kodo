@@ -653,3 +653,33 @@ test("[API simulée] service en panne : diagnostic ouvert", async ({ page }) => 
   await expect(page.getByText("Un service ne répond pas")).toBeVisible();
   await expect(page.locator('[data-check="database"]')).toBeVisible();
 });
+
+test("[API simulée] conflit : mise à jour proposée, fichiers bien qualifiés", async ({
+  page,
+}) => {
+  const diff = `diff --git a/new.ts b/new.ts
+new file mode 100644
+--- /dev/null
++++ b/new.ts
+@@ -0,0 +1 @@
++const role = "user\u202e";
+diff --git a/old.ts b/old.ts
+deleted file mode 100644
+--- a/old.ts
++++ /dev/null
+@@ -1 +0,0 @@
+-const old = 1;
+`;
+  const over = { state: "review", conflict: true, diff, files: undefined };
+  const server = await mock(page, { jobs: { [ID]: job(over) } });
+  await page.goto("/?job=" + ID);
+  await expect(page.getByText("Approuver et ouvrir une PR")).toHaveCount(0);
+  await page.getByRole("button", { name: "Mettre à jour" }).click();
+  await expect.poll(() => server.calls.map((c) => c[0])).toContain(
+    `/jobs/${ID}/rebase`,
+  );
+  await page.getByText("Voir le diff").click();
+  await expect(page.locator(".dl code").nth(1)).toContainText("⟦U+202E⟧");
+  await expect(page.getByText("Supprimé").first()).toBeAttached();
+  await expect(page.getByText("Ajouté").first()).toBeAttached();
+});

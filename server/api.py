@@ -310,23 +310,43 @@ def create(m: Mission, tasks: BackgroundTasks, user=Depends(auth)):
                 }
             ]
         )[-6:]
-        if not store.demo() and not m.ask:
-            continue_from(prev, data)
+        if not store.demo():
+            source = continue_from(prev, data, draft=prev["state"] != "stopped")
+            # Its draft now lives in the follow-up. A question leaves it as it is.
+            prev = None if m.ask else source
     return enqueue(data, user, tasks, prev)
 
 
-def continue_from(prev, data):
-    """A follow-up keeps working on the same draft or the same pull request."""
-    draft = (store.checkpoint(prev["id"]) or {}).get("changes") or prev.get("seed")
-    unpublished = prev["state"] not in ("pr_open", "merged", "publishing", "merging")
-    if unpublished and draft and prev.get("base"):
-        data.update({k: prev[k] for k in ("base", "origin") if k in prev}, seed=draft)
-        if prev.get("pr"):
-            data.update({k: prev[k] for k in ("head", "pr", "url") if k in prev})
-    elif prev["state"] == "pr_open":
-        data.update(
-            pr=prev["pr"], url=prev["url"], pr_origin=prev.get("origin") or prev["base"]
-        )
+def continue_from(prev, data, draft=True):
+    """Continue the latest draft or open pull request of this thread.
+
+    Questions and failed attempts in between do not lose it. Returns the mission
+    whose draft is taken over."""
+    first = prev
+    for _ in range(30):
+        published = prev["state"] in ("merged", "publishing", "merging")
+        if published or prev["owner"] != first["owner"] or prev["repo"] != data["repo"]:
+            return None
+        if not prev.get("ask"):
+            # Rejected or abandoned edits are not brought back by the mission itself.
+            changes = draft and (
+                (store.checkpoint(prev["id"]) or {}).get("changes") or prev.get("seed")
+            )
+            mine = prev.get("sha")  # it published: its pull request holds the draft
+            if changes and prev.get("base") and prev["state"] != "pr_open":
+                data.update({k: prev[k] for k in ("base", "origin") if k in prev}, seed=changes)  # fmt: skip
+                if prev.get("pr") and not mine:
+                    data.update({k: prev[k] for k in ("head", "pr", "url") if k in prev})  # fmt: skip
+                return prev
+            if prev.get("pr") and not (mine and prev["state"] == "closed"):
+                origin = prev.get("pr_origin") or prev.get("origin") or prev.get("base")
+                data.update(pr=prev["pr"], url=prev.get("url"), pr_origin=origin)
+                return None
+        draft = True
+        prev = store.get(prev["parent"]) if prev.get("parent") else None
+        if not prev:
+            return None
+    return None
 
 
 def enqueue(data, user, tasks, prev=None, again=""):
@@ -354,7 +374,7 @@ def enqueue(data, user, tasks, prev=None, again=""):
     if not store.demo():
         r.set(same, i, ex=15)
         if prev and prev["state"] == "review" and data.get("seed"):
-            store.change(prev, "closed")  # its draft now lives in the follow-up
+            store.change(prev, "closed")
         background(tasks, i)
     return {"id": i}
 
@@ -363,7 +383,7 @@ PUBLIC = (
     "id", "repo", "branch", "prompt", "state", "phase", "wait_reason", "resume_at",
     "answer", "plan", "diff", "files", "tests", "url", "pr", "sha", "merged_sha", "head",
     "base", "provider", "tokens", "calls", "attempt", "pr_status", "thread", "rollback",
-    "error", "preview", "ask", "parent",
+    "error", "preview", "ask", "parent", "conflict",
 )  # fmt: skip
 
 
@@ -479,8 +499,9 @@ def act(action: str, tasks: BackgroundTasks, j=Depends(owned)):
             raise HTTPException(409, "Cette mission ne peut pas être relancée")
         keep = ("repo", "branch", "prompt", "attachment", "ask", "services", "thread", "parent", "rollback")  # fmt: skip
         data = {k: j[k] for k in keep if k in j}
-        if s in ("failed", "interrupted") and not j.get("rollback"):
-            continue_from(j, data)  # keep the unfinished edits
+        if not store.demo() and not j.get("rollback"):
+            # Unfinished edits are kept; a draft the user rejected starts over.
+            continue_from(j, data, draft=s in ("failed", "interrupted"))
         return enqueue(data, j["owner"], tasks, again=j["id"])
     if action == "rollback":
         if s != ("pushed" if store.demo() else "merged") or not j.get("files"):
@@ -492,6 +513,16 @@ def act(action: str, tasks: BackgroundTasks, j=Depends(owned)):
             "rollback": j["id"],
         }
         return enqueue(data, j["owner"], tasks)
+    if action == "rebase":
+        if s != "review" or not j.get("conflict"):
+            raise HTTPException(409, "Aucun conflit à résoudre")
+        j["rebase"] = True
+        for k in ("error", "conflict", "approved"):
+            j.pop(k, None)
+        if not store.change(j, "queued"):
+            raise HTTPException(409, "La mission vient de changer d’état. Réessayez.")
+        background(tasks, j["id"])
+        return {"id": j["id"]}
     if action == "approve":
         j.pop("auto_merge", None)
     if action == "approve_auto" and cfg.get("auto_merge") and cfg.get("merge") is True:

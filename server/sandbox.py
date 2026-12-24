@@ -10,6 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import tomllib
 from pathlib import PurePosixPath
 
 from . import gateway, workspace
@@ -50,6 +51,7 @@ def run_args(name, image, network, job=""):
         "--tmpfs", "/tmp:rw,exec,size=512m,mode=1777",
         "-e", "HOME=/tmp",
         "-e", "CI=1",
+        "-e", "PYTHONPATH=/work/src",
         "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
         "-e", "PYTHONDONTWRITEBYTECODE=1",
         "-e", "PATH=/work/.kodo-venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -62,17 +64,40 @@ def run_args(name, image, network, job=""):
 REGISTRY = "https://registry.npmjs.org/"
 DIRS = ("", "web/", "frontend/", "app/")
 REQUIREMENTS = ("requirements.txt", "requirements-dev.txt")
+PYPROJECT = "kodo-pyproject.txt"
 # name[extra] ==1.2 ; marker   No path, URL, VCS reference or pip option.
 PACKAGE = re.compile(
     r"[A-Za-z0-9][\w.-]*(?:\[[\w,. -]+\])?\s*(?:[<>=!~][\w.*+!<>=~, -]*)?(?:;[^@/\\]*)?"
 )
+CHECKS = re.compile(
+    r"(?i)(?:^|/)(?:tests?|__tests__|e2e|spec)/|(?:^|/)(?:test_[^/]*|conftest)\.py$|_test\.\w+$|\.(?:test|spec)\.\w+$"
+    r"|(?:^|/)(?:pytest\.ini|tox\.ini|setup\.cfg|(?:jest|vitest|playwright)\.config\.\w+)$"
+)
 INSTALLER, AGENT = "65533:65533", "65534:65534"
-# Remove everything created by the agent's user; the installed dependencies stay.
-CLEAN = r"""
-find /work /tmp /dev/shm -mindepth 1 -user 65533 \( -name node_modules -o -name .kodo-venv \) -prune -o -user 65534 -prune -exec chmod -R u+rwX {} + 2>/dev/null
-find /work /tmp /dev/shm -mindepth 1 -user 65533 \( -name node_modules -o -name .kodo-venv \) -prune -o -user 65534 -prune -print0 | xargs -0 -r rm -rf --
-test -z "$(find /work /tmp /dev/shm -mindepth 1 -user 65533 \( -name node_modules -o -name .kodo-venv \) -prune -o -user 65534 -print -quit)"
+DEPS = r"-user 65533 \( -name node_modules -o -name .kodo-venv \) -prune"
+# Run by both users in turn: each erases what it owns, except installed dependencies
+# and the directories that hold them. A link the agent made to a file of the installer
+# belongs to the installer, hence the second pass.
+CLEAN = f"""
+find /work -mindepth 1 {DEPS} -o -user $(id -u) ! \\( -user 65533 -type d \\) -prune -exec chmod -R u+rwX {{}} + 2>/dev/null
+find /work -mindepth 1 {DEPS} -o -user $(id -u) ! \\( -user 65533 -type d \\) -prune -print0 | xargs -0 -r rm -rf --
+chmod -R u+rwX /tmp/* /tmp/.[!.]* /dev/shm/* 2>/dev/null
+find /tmp /dev/shm -mindepth 1 -maxdepth 1 -user $(id -u) -print0 | xargs -0 -r rm -rf --
 """
+LEFT = f"""
+test -z "$(find /tmp /dev/shm -mindepth 1 -print -quit; find /work -mindepth 1 {DEPS} -o ! \\( -user 65533 -type d \\) -print -quit)"
+"""
+# The base commit declares dependencies in a form Kodo cannot install.
+NO_LOCK = (
+    "Dépendances npm sans package-lock.json (pnpm et yarn ne sont pas pris en charge)"
+)
+
+
+def _scripts(body):
+    try:
+        return json.loads(body or "{}").get("scripts", {})
+    except (ValueError, AttributeError):
+        return None
 
 
 class Sandbox:
@@ -111,6 +136,7 @@ class Sandbox:
                     self._docker("exec", "-i", "-u", INSTALLER, self.name,
                                  "tar", "-xf", "-", "-C", "/work", stdin=buf)  # fmt: skip
                 code, text = self.exec(setup, 420, INSTALLER)
+                self._as(INSTALLER, "find /tmp /dev/shm -mindepth 1 -delete")
                 # Leave the dependencies only, in directories the agent can write to.
                 self._docker(
                     "exec", "-u", INSTALLER, self.name, "sh", "-c",
@@ -162,15 +188,21 @@ class Sandbox:
             if lock and package:
                 try:
                     packages = dict(json.loads(lock)["packages"])
+                    if not packages.get(""):
+                        raise ValueError()
                 except (ValueError, KeyError, TypeError):
                     raise ValueError(
                         "package-lock.json illisible ou trop ancien"
                     ) from None
                 for name, p in packages.items():
-                    url = str(p.get("resolved") or "")
-                    if p.get("link") or not url:
+                    if not isinstance(p, dict):
+                        raise ValueError("package-lock.json illisible")
+                    # The project itself and its workspaces come from the repository.
+                    if p.get("link") or "node_modules/" not in name:
                         continue
-                    if not url.startswith(REGISTRY):
+                    if p.get("inBundle"):
+                        continue
+                    if not str(p.get("resolved")).startswith(REGISTRY):
                         raise ValueError(
                             f"Dépendance npm hors du registre public : {name}"
                         )
@@ -178,10 +210,46 @@ class Sandbox:
                 for path in self.ws.paths():
                     if path.startswith(d) and path.endswith("/package.json"):
                         out[path] = self._base(path) or "{}"
+            elif package and self._declares(package):
+                raise ValueError(NO_LOCK)
         for f in REQUIREMENTS:
             if self._base(f) is not None:
                 out[f] = "\n".join(self._requirements(f)) + "\n"
+        rows = self._pyproject()
+        if rows:
+            out[PYPROJECT] = "\n".join(rows) + "\n"
         return out
+
+    @staticmethod
+    def _declares(package):
+        try:
+            p = json.loads(package)
+            return bool(p.get("dependencies") or p.get("devDependencies"))
+        except (ValueError, AttributeError):
+            return False
+
+    def _pyproject(self):
+        """Dependencies of pyproject.toml, with its test and dev groups."""
+        try:
+            data = tomllib.loads(self._base("pyproject.toml") or "")
+            project = data.get("project", {})
+            groups = [project.get("dependencies", [])]
+            for table in (
+                project.get("optional-dependencies", {}),
+                data.get("dependency-groups", {}),
+            ):
+                groups += [
+                    table.get(k, []) for k in ("test", "tests", "testing", "dev")
+                ]
+            rows = [r.strip() for g in groups for r in g if isinstance(r, str)]
+        except (tomllib.TOMLDecodeError, AttributeError, TypeError):
+            raise ValueError("pyproject.toml illisible") from None
+        if data.get("tool", {}).get("poetry", {}).get("dependencies") and not rows:
+            raise ValueError("Dépendances Poetry non prises en charge")
+        for row in rows:
+            if not PACKAGE.fullmatch(row):
+                raise ValueError("Dépendance Python non standard refusée : " + row[:80])
+        return rows
 
     def _requirements(self, path, depth=0):
         body = self._base(path)
@@ -208,7 +276,17 @@ class Sandbox:
 
     def changed_manifests(self):
         names = ("package.json", "package-lock.json", "requirements", "pyproject.toml")
-        return [p for p in self.ws.changes if p.split("/")[-1].startswith(names)]
+        return [
+            p for p in self.ws.changes
+            if p.split("/")[-1].startswith(names) or p.startswith("requirements/")
+        ]  # fmt: skip
+
+    def changed_checks(self):
+        """Tests or test commands edited by the mission: the reviewer must know."""
+        return [p for p in self.ws.changes if CHECKS.search(p)] + [
+            p for p in self.ws.changes
+            if p.endswith("package.json") and _scripts(self._base(p)) != _scripts(self.ws.changes[p])
+        ]  # fmt: skip
 
     def setup_command(self):
         """Fixed commands, never taken from the repository. No lifecycle script runs."""
@@ -218,6 +296,7 @@ class Sandbox:
             if self._base(d + "package-lock.json") and self._base(d + "package.json")
         ]
         reqs = [f for f in REQUIREMENTS if self._base(f) is not None]
+        reqs += [PYPROJECT] if self._pyproject() else []
         if reqs:
             cmds.append(
                 "python3 -m venv --system-site-packages .kodo-venv && pip install -q --only-binary=:all: "
@@ -227,19 +306,23 @@ class Sandbox:
 
     def reset(self):
         """Erase whatever the agent's commands left, then copy the draft again."""
-        subprocess.run(
-            ["docker", "exec", "-u", AGENT, self.name, "sh", "-c", "kill -9 -1"],
-            capture_output=True, timeout=30,
-        )  # fmt: skip
-        r = subprocess.run(
-            ["docker", "exec", "-u", AGENT, self.name, "sh", "-c", CLEAN],
-            capture_output=True, timeout=120,
-        )  # fmt: skip
-        if r.returncode:
+        if not self.wipe():
             return self.start()
-        self.sent = None
         self.sync()
         return 0, ""
+
+    def _as(self, user, command):
+        return subprocess.run(
+            ["docker", "exec", "-u", user, self.name, "sh", "-c", command],
+            capture_output=True, timeout=120,
+        ).returncode  # fmt: skip
+
+    def wipe(self):
+        self._as(AGENT, "kill -9 -1")
+        self._as(AGENT, CLEAN)
+        self._as(INSTALLER, CLEAN)
+        self.sent = None
+        return self._as(INSTALLER, LEFT) == 0
 
     def python(self):
         r = self.ws.root
@@ -247,14 +330,33 @@ class Sandbox:
             next(r.glob(g), None) for g in ("test_*.py", "tests/test_*.py")
         )
 
-    def sync(self):
-        """Mirror the workspace into the container, without private files."""
+    def sync(self, base=False):
+        """Mirror the workspace, or its base commit, without private files."""
+        try:
+            self._copy(base)
+        except subprocess.CalledProcessError:
+            # A command left something in the way of a file, e.g. turned a folder into one.
+            if not self.wipe():
+                raise ValueError("Conteneur inutilisable, à recréer") from None
+            self._copy(base)
+
+    def _copy(self, base):
+        originals = self.ws.originals if base else {}
         with tempfile.TemporaryFile() as buf:
             with tarfile.open(fileobj=buf, mode="w") as tar:
                 for f in sorted(self.ws.root.rglob("*")):
                     rel = f.relative_to(self.ws.root).as_posix()
-                    if f.is_file() and not workspace.PRIVATE.search(rel):
+                    if (
+                        f.is_file()
+                        and rel not in originals
+                        and not workspace.PRIVATE.search(rel)
+                    ):
                         tar.add(f, rel, recursive=False)
+                for rel, body in originals.items():
+                    if body is not None:
+                        info = tarfile.TarInfo(rel)
+                        info.size = len(body.encode())
+                        tar.addfile(info, io.BytesIO(body.encode()))
             buf.seek(0)
             gone = [
                 p for p, body in (self.sent or {}).items()
@@ -274,10 +376,11 @@ class Sandbox:
     def exec(self, command, limit=180, user=AGENT):
         """Run a shell command. Returns (exit code, masked output tail)."""
         proc = subprocess.Popen(
-            ["docker", "exec", "-u", user, self.name, "timeout", "-k", "5", str(int(limit)), "sh", "-c", command],
+            ["docker", "exec", "-u", user, self.name, "timeout", "-k", "5", str(int(limit)), "sh", "-c", "umask 022\n" + command],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )  # fmt: skip
         buf, pending, last, shown = b"", b"", time.monotonic(), 0
+        show = gateway.stream_filter(self.emit)
         try:
             with selectors.DefaultSelector() as sel:
                 sel.register(proc.stdout, selectors.EVENT_READ)
@@ -297,7 +400,7 @@ class Sandbox:
                             if shown > 400:
                                 self.emit("… affichage limité, la commande continue …")
                             else:
-                                self.emit(pending[:cut].decode(errors="replace"))
+                                show(pending[:cut].decode(errors="replace"))
                             pending, last = pending[cut:], time.monotonic()
             code = proc.wait(timeout=10)
         except BaseException:
@@ -305,7 +408,7 @@ class Sandbox:
             proc.kill()
             raise
         if pending.strip():
-            self.emit(pending.decode(errors="replace"))
+            show(pending.decode(errors="replace"))
         text = gateway.redact(
             re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", buf.decode(errors="replace")).replace(
                 "\0", ""

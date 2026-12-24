@@ -263,7 +263,12 @@ def test_manifests_come_from_the_base_commit(tmp_path):
     assert files["requirements.txt"].startswith("psycopg[binary]>=3.2,<4\nuvicorn")
     assert set(files) == {"requirements.txt", "requirements-dev.txt"}
     assert b.changed_manifests() == ["requirements.txt", "web/package.json"]
-    lock = {"packages": {"node_modules/x": {"resolved": "https://evil/x.tgz"}}}
+    lock = {
+        "packages": {
+            "": {"name": "n"},
+            "node_modules/x": {"resolved": "https://evil/x.tgz"},
+        }
+    }
     _, b = box(tmp_path / "n", {"package.json": "{}", "package-lock.json": json.dumps(lock)})  # fmt: skip
     with pytest.raises(ValueError, match="registre"):
         b.manifests()

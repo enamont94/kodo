@@ -36,6 +36,11 @@ export function actionsFor(job: Job, project?: Project): Action[] {
         outline("stop", "Arrêter"),
       ];
     case "review":
+      if (job.conflict)
+        return [
+          primary("rebase", "Mettre à jour"),
+          outline("stop", "Rejeter"),
+        ];
       return [
         primary("approve", "Approuver et ouvrir une PR"),
         ...(project?.auto

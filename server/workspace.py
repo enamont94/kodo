@@ -205,7 +205,7 @@ class Workspace:
         body = self._text(path)
         if body is None:
             raise ValueError("Fichier introuvable : " + path)
-        if gateway.MASK in old + new:
+        if gateway.MASK in old + new or gateway.KEPT in new:
             raise ValueError("Un passage masqué ne peut pas être modifié")
         crlf = "\r\n" in body
         if crlf:
@@ -254,6 +254,11 @@ class Workspace:
                 )
             )
             out.append(f"diff --git a/{path} b/{path}\n")
+            if before is None or after is None:
+                mode = "100755" if self.executable(path) else "100644"
+                out.append(
+                    ("new" if before is None else "deleted") + f" file mode {mode}\n"
+                )
             rows = [*rows[:2], *masked(rows[2:], before)]
             out += [
                 r if r.endswith("\n") else r + "\n\\ No newline at end of file\n"
@@ -279,7 +284,10 @@ class Workspace:
 
 
 def masked(rows, before):
+    """Hide the credentials the file already held. An addition is otherwise untouched:
+    a new value is always shown to the person who approves."""
     safe, n = lines(gateway.redact(before or "")), 0
+    existing = gateway.secrets(before)
     for r in rows:
         if r.startswith("@@"):
             n = int(re.match(r"@@ -(\d+)", r)[1]) - 1
@@ -288,6 +296,9 @@ def masked(rows, before):
         elif r[0] in " -":
             r = r[0] + (safe[n] if n < len(safe) else gateway.MASK + "\n")
             n += 1
+        elif r[0] == "+":
+            for value in existing:
+                r = r.replace(value, gateway.KEPT)
         yield r
 
 

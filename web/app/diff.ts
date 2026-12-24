@@ -9,6 +9,13 @@ export type DiffFile = FileChange & { lines: DiffLine[] };
 
 const unquote = (p: string) => p.replace(/^"|"$/g, "").replace(/^[ab]\//, "");
 
+/** Invisible characters can make code read differently from what it does. */
+const reveal = (s: string) =>
+  s.replace(
+    /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g,
+    (c) => `⟦U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}⟧`,
+  );
+
 /** Parse a unified git diff. Counts and line numbers come from the hunks. */
 export function parseDiff(diff = ""): DiffFile[] {
   const files: DiffFile[] = [];
@@ -16,7 +23,8 @@ export function parseDiff(diff = ""): DiffFile[] {
     before = 0,
     after = 0,
     body = false;
-  for (const raw of diff.split("\n")) {
+  for (const line of diff.split("\n")) {
+    const raw = reveal(line);
     if (raw.startsWith("diff --git ")) {
       const path = raw.match(/ "?b\/(.+?)"?$/)?.[1] || raw.slice(11);
       file = {

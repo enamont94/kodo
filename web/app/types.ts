@@ -40,6 +40,7 @@ export type PrStatus = {
 export type Job = Summary & {
   phase?: string;
   wait_reason?: string;
+  conflict?: boolean;
   resume_at?: number;
   answer?: string;
   plan?: { text: string; done: boolean }[];

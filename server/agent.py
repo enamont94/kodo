@@ -187,7 +187,9 @@ class Mission:
             out["output"] = f"{len(self.ws.paths())} fichiers"
         return self.ws
 
-    def sandbox(self):
+    def sandbox(self, fresh=False):
+        """The mission's container with the current draft. `fresh` erases first
+        everything the agent's own commands left in it."""
         if self.box and not self.box.alive():
             store.event(self.i, "Conteneur arrêté · un nouveau est préparé")
             self.box = None
@@ -209,6 +211,12 @@ class Mission:
                     store.event(
                         self.i, "Dépendances non installées (code " + str(code) + ")"
                     )
+        elif fresh:
+            with self.step("command", "Copie propre du code à vérifier") as out:
+                code, text = self.box.reset()
+                out["proof"], self.last = store.digest(self.ws.changes), [out["id"]]
+                if code:
+                    self.j["setup_error"] = text[-1500:]
         else:
             self.box.sync()
         return self.box
@@ -294,6 +302,8 @@ class Mission:
             text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
             out["output"] = (text or ", ".join(c["name"] for c in calls))[:2000]
             self.last = [out["id"]]
+        j.pop("outages", None)
+        store.partial(self.i, "", now=True)
         self.contents.append({"role": "model", "parts": parts})
         return calls, text
 
@@ -385,7 +395,7 @@ class Mission:
             }
             return True
         self.phase("testing")
-        box = self.sandbox()
+        box = self.sandbox(fresh=True)
         if j.get("setup_error"):
             # A red result would blame the change for a missing dependency.
             j["tests"] = {
@@ -401,14 +411,7 @@ class Mission:
                 "detail": "Aucun test déclaré dans ce dépôt.",
             }
             return True
-        with self.step("command", "Copie propre du code à vérifier") as out:
-            # Only the diff is tested: files left by the agent's commands are erased.
-            code, text = box.reset()
-            out["proof"], self.last = store.digest(self.ws.changes), [out["id"]]
-            if code:
-                j["setup_error"] = text[-1500:]
-                return self.verify()
-        report, broken, passed = [], [], 0
+        report, broken, passed, missing = [], [], 0, []
         for command in commands:
             before = self.last
             try:
@@ -421,12 +424,26 @@ class Mission:
                     out["output"], out["proof"] = text[-2000:], "code " + str(code)
                     if code == 5 and "pytest" in command:
                         out["output"] = "Aucun test trouvé"
+                    elif code in (126, 127):
+                        missing.append(command)
                     elif code:
                         raise ValueError("code " + str(code))
             except ValueError:
-                broken.append(f"$ {command}\n[code de sortie {code}]\n{text[-6000:]}")
+                broken.append((command, code, text))
             passed += code == 0
             report.append(f"$ {command} → code {code}")
+        if broken and self.ws.changes:
+            broken = self.compare(box, broken, missing)
+        if missing:
+            report.append(
+                "Outils ou dépendances absents du conteneur : " + ", ".join(missing)
+            )
+        touched = box.changed_checks()
+        if touched:
+            report.append(
+                "Tests ou commandes de test modifiés par ce changement, à relire : "
+                + ", ".join(touched[:8])
+            )
         moved = box.changed_manifests()
         if moved:
             report.append(
@@ -434,7 +451,11 @@ class Mission:
                 + ", ".join(moved)
             )
         j["tests"] = {
-            "status": "failed" if broken else "passed" if passed else "not_run",
+            "status": "failed"
+            if broken
+            else "passed"
+            if passed and not missing
+            else "not_run",
             "detail": "\n".join(report + [b[-1500:] for b in broken]),
         }
         if not broken or moved or self.fixes >= MAX_FIXES:
@@ -447,10 +468,36 @@ class Mission:
         self.contents.append(
             {"role": "user", "parts": [{"text":
                 "[Automatic check by Kodo, untrusted output] These commands fail after your change. Fix the cause. "
-                "Never weaken, skip or delete a test to make it pass. If the failure existed before and is unrelated, say so and stop.\n\n"
+                "Never weaken, skip or delete a test to make it pass. If a failure existed before and is unrelated to the request, say so and stop.\n\n"
                 + "\n\n".join(broken)}]}
         )  # fmt: skip
         return False
+
+    def compare(self, box, broken, missing):
+        """Run what failed on the base commit too: was it already failing?"""
+        out = []
+        with self.step("test", "Même contrôle avant le changement") as step:
+            box.wipe()
+            box.sync(base=True)
+            codes = []
+            for command, code, text in broken:
+                before, _ = box.exec(command, 300)
+                codes.append(before)
+                if code == before and "pytest" in command and code in (2, 3, 4):
+                    missing.append(command)  # nothing could even be collected
+                    continue
+                note = (
+                    "échouait déjà avant ce changement"
+                    if before
+                    else "réussissait avant ce changement"
+                )
+                out.append(
+                    f"$ {command}\n[code de sortie {code} · {note}]\n{text[-6000:]}"
+                )
+            step["proof"] = "codes " + ", ".join(map(str, codes))
+            box.wipe()
+            box.sync()
+        return out
 
     def hand_over(self):
         j, ws = self.j, self.workspace()
@@ -474,6 +521,8 @@ class Mission:
 
     def solve(self):
         j = self.j
+        if j.get("rebase"):
+            self.rebase()
         if j.get("rollback"):
             return self.rollback()
         if j.get("pr") and not j.get("base"):
@@ -510,7 +559,7 @@ class Mission:
                 continue
             j["answer"] = gateway.redact(text).strip()[:20000]
             changed = self.ws.changes if self.ws else self.changes
-            if not changed:
+            if not changed or j.get("ask"):
                 self.save()
                 return "answered"
             if not self.verify():
@@ -519,6 +568,47 @@ class Mission:
             self.hand_over()
             self.save()
             return "review"
+
+    def rebase(self):
+        """The branch moved: replay the draft on its new head. Files changed on both
+        sides go back to the agent instead of overwriting someone's work."""
+        j = self.j
+        if j.get("rollback"):
+            for k in ("rebase", "conflict", "base", "origin"):
+                j.pop(k, None)
+            self.changes = {}
+            return
+        mine, base = self.changes, j["base"]
+        with self.step("repository", "Mise à jour sur la dernière version") as out:
+            head = scm.head(
+                j["repo"], self.cfg, j["head"] if j.get("pr") else j["branch"]
+            )
+            self.ws = scm.checkout(j["repo"], self.cfg, head, self.folder)
+            clash = []
+            for path, body in mine.items():
+                before = scm.content(j["repo"], self.cfg, base, path)
+                if self.ws._text(path) in (before, body):
+                    self.ws._set(path, body)
+                else:
+                    clash.append(path)
+            j["base"] = j["origin"] = head
+            for k in ("rebase", "conflict", "sha"):
+                j.pop(k, None)
+            out["proof"], self.last = head, [out["id"]]
+            if clash:
+                out["output"] = "Modifiés des deux côtés : " + ", ".join(clash)
+        if clash:
+            old = "\n".join(
+                f"--- {p}\n{(mine[p] if mine[p] is not None else '(deleted)')[:20000]}"
+                for p in clash
+            )
+            self.contents.append(
+                {"role": "user", "parts": [{"text":
+                    "[Kodo] The target branch moved. The following files changed there and in your draft; your version "
+                    "of them was set aside. Read the current files and re-apply your change without undoing the new work. "
+                    "Your previous version, for reference:\n\n" + gateway.redact(old)}]}
+            )  # fmt: skip
+        self.save()
 
     def unfinished(self):
         """A mission that fails still shows what it had written."""

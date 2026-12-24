@@ -20,7 +20,10 @@
 - Le code du dépôt n’était jamais transmis au modèle, et aucune publication n’était possible depuis la production.
 - L’API pouvait écraser les données écrites par le worker.
 - Le filtre de secrets bloquait du code ordinaire ; il cible maintenant des formats précis.
-
+- Une question ou un échec dans la discussion ne fait plus perdre la pull request ni le brouillon en cours.
+- En cas de conflit, « Mettre à jour » rejoue le changement sur la dernière version au lieu de laisser la mission bloquée.
+- Une dépendance absente n’est plus présentée comme un test en échec. Un échec antérieur au changement est signalé comme tel.
+- Les missions de plusieurs comptes passent à tour de rôle.
 - Un brouillon n’est plus perdu quand le quota s’épuise, qu’une mission échoue ou qu’elle est relancée.
 - Un worker remplacé ne peut plus modifier la mission de son successeur.
 - Une réponse tronquée de Gemini n’est plus livrée comme terminée ; un appel d’outil mal formé n’arrête plus la mission.
@@ -28,6 +31,7 @@
 - « Tests réussis » porte uniquement sur le diff, dans un environnement nettoyé.
 
 ### Sécurité
+- Les fichiers laissés par l’installation ne permettent plus de fausser le résultat des tests. Les tests modifiés par la mission sont signalés.
 - Aucun code du dépôt n’est exécuté pendant que le réseau est ouvert.
 - Le diff à approuver montre toujours toutes les lignes ajoutées, sans défilement horizontal sur mobile.
 - Filtre de secrets en temps linéaire, avec plus de formats.

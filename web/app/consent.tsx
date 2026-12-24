@@ -16,7 +16,7 @@ const terms: [typeof EyeOff, string, string][] = [
   ],
   [
     ShieldCheck,
-    "Les secrets restent ici",
+    "Les secrets détectés sont masqués",
     "Les secrets détectés sont masqués. Les fichiers .env et les clés ne sont jamais envoyés.",
   ],
   [

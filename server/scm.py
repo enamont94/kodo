@@ -415,12 +415,13 @@ def publish_api(j, cfg, changes, executable, save):
     without creating a second branch or pull request. Never force-pushes.
     """
     repo = j["repo"]
-    clash = conflicts(j, cfg, changes)
+    # On an open pull request, GitHub itself reports conflicts with the target.
+    clash = [] if j.get("pr") else conflicts(j, cfg, changes)
     if clash:
         raise Conflict(
             "Conflit : "
             + ", ".join(clash[:5])
-            + f" a changé sur {j['branch']} depuis l’analyse. Relancez la mission."
+            + f" a changé sur {j['branch']} depuis l’analyse. Touchez « Mettre à jour »."
         )
     if not j.get("sha"):
         parent = call(repo, cfg, "GET", "/git/commits/" + j["base"])
@@ -458,7 +459,7 @@ def publish_api(j, cfg, changes, executable, save):
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 422:
                 raise Conflict(
-                    f"La branche {j['head']} a avancé sur GitHub. Relancez la mission."
+                    f"La branche {j['head']} a avancé sur GitHub. Touchez « Mettre à jour »."
                 ) from None
             raise
     if not j.get("pr"):

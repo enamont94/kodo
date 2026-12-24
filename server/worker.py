@@ -109,6 +109,8 @@ def run(i, executes=False, slice_seconds=0):
             j["error"] = reason(e)
             store.event(i, j["error"])
             state = FALLBACK.get(entry, "failed")
+            if isinstance(e, scm.Conflict) and entry == "publishing":
+                j["conflict"] = True
         finally:
             if mission:
                 try:
@@ -147,6 +149,9 @@ def loop(executes, idle=None):
             # The mission stays claimed; its lease expires and it is resumed.
             logging.warning("Service injoignable : %s", type(e).__name__)
             time.sleep(3)
+        except Exception:
+            logging.exception("Worker loop")  # one bad mission must not stop the others
+            time.sleep(1)
         time.sleep(0.5)
 
 

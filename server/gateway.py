@@ -18,11 +18,14 @@ from . import store
 PEM = r"-----BEGIN (?:[A-Z0-9]{1,12} ){0,3}PRIVATE KEY(?: BLOCK)?-----"
 SECRET = re.compile(
     PEM
-    + r"|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[\w-]{20,}|AKIA[A-Z0-9]{16}"
+    + r"|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-(?=[\w-]{0,200}\d)[\w-]{20,}|AKIA[A-Z0-9]{16}"
     r"|AIza[\w-]{30,}|AQ\.[\w-]{30,}|xox[baprs]-[\w-]{10,}|sb_secret_[\w-]{10,}|glpat-[\w-]{15,}"
+    r"|SG\.[\w-]{16,100}\.[\w-]{16,100}|hooks\.slack\.com/services/[\w/]{20,}"
     r"|GOCSPX-[\w-]{6,}|ya29\.[\w-]{20,}"
     r"|npm_[A-Za-z0-9]{30,}|(?:sk|rk)_(?:live|test)_\w{16,}"
     r"|eyJ[\w-]{10,1000}\.eyJ[\w-]{10,4000}\.[\w-]{10,2000})"
+    r"|(?i:AccountKey)=[A-Za-z0-9+/]{40,}={0,2}"
+    r"|(?i:authorization)['\"]?[ \t]{0,8}[:=][ \t]{0,8}['\"]?(?i:basic)[ \t]{1,8}[A-Za-z0-9+/]{8,}={0,2}"
     r"|(?i:bearer)[ \t]{1,8}[\w.~+/-]{24,}"
     r"|://[^/\s:@'\"{}$<>]{0,256}:[^/\s@'\"{}$<>]{4,512}@"
 )
@@ -33,20 +36,41 @@ KEY_BLOCK = re.compile(
     r"|(?:[\s\"'+\\nr]{0,12}[A-Za-z0-9+/=]{20,100})*)"
 )
 # `password = "literal"` style assignments: masked before leaving, never blocking.
+# Covers type annotations, Go `:=` and PHP `=>`.
 ASSIGNED = re.compile(
-    r"(?i)((?:passw(?:or)?d|passphrase|secret|api[_-]?key|token|private[_-]?key|access[_-]?key|credential)[\w.-]{0,40}"
-    r"['\"]?[ \t]{0,16}[:=][ \t]{0,16})(?:(['\"])([^'\"\s]{8,200})\2"
-    r"|(?!\$)([^\s'\"(){}\[\],;<>]{8,200})(?=[ \t]{0,32}(?:#.*)?$))",
+    r"(?i)((?:passw(?:or)?d|passphrase|secret|api[_-]?key|token|private[_-]?key|access[_-]?key|credential"
+    r"|(?<![a-z])(?:pass|pwd)(?![a-z]))[\w.-]{0,40}"
+    r"['\"]?(?:[ \t]{0,4}:[ \t]{0,4}[\w.\[\]|?]{1,40}(?=[ \t]{0,4}=))?[ \t]{0,16}(?::=|=>|[:=])[ \t]{0,16})"
+    r"(?:(['\"])([^'\"\s]{8,200})\2|(?!\$)([^\s'\"(){}\[\],;<>]{8,200})(?=[ \t\r]{0,32}(?:#.*)?$))",
     re.MULTILINE,
 )
+# PHP define('DB_PASSWORD', '…'), XML <password>…</password>, a passphrase with spaces.
+OTHERS = [
+    re.compile(r"(?i)(define\([ \t]{0,8}['\"]\w{0,40}(?:PASS|SECRET|KEY|TOKEN|SALT)\w{0,40}['\"][ \t]{0,8},[ \t]{0,8}['\"])([^'\"\n]{6,200})(?=['\"])"),
+    re.compile(r"(?i)(<[\w:.-]{0,40}(?:password|passwd|secret|token|api_?key)[\w:.-]{0,20}>)([^<\s]{6,200})(?=</)"),
+    re.compile(r"(?i)(passphrase['\"]?[ \t]{0,8}[:=][ \t]{0,8}['\"])([^'\"\n]{8,200})(?=['\"])"),
+]  # fmt: skip
 MASK = "[SECRET MASQUÉ]"
+KEPT = "[SECRET INCHANGÉ]"
+# Default credentials of local databases, not secrets.
+DEV_URL = re.compile(
+    r"://(\w{0,40}):(?:\1|postgres|password|secret|root|admin|user|test|example|changeme|guest)@"
+)
 
 
-def redact(text):
-    """Mask credentials. The number of lines never changes."""
+def _filter(text, found):
+    """Mask credentials; each masked value goes through `found`."""
 
     def block(m):
+        for row in re.findall(r"[A-Za-z0-9+/=]{20,}", m[0]):
+            found(row)
         return MASK + "\n" * m[0].count("\n")
+
+    def known(m):
+        if DEV_URL.fullmatch(m[0]):
+            return m[0]
+        found(m[0])
+        return MASK
 
     def assigned(m):
         value = m[3] or m[4]
@@ -57,19 +81,65 @@ def redact(text):
             and not env_style
             and re.fullmatch(r"[A-Za-z_][\w.]*", value)
             and not re.search(r"\d", value)
-        ):
+        ) or (value.isdigit() and re.match(r"(?i)tokens?\W", m[1])):
             return m[0]
+        if MASK not in value:
+            found(value)
         quote = m[2] or ""
         return m[1] + quote + MASK + quote
 
-    return ASSIGNED.sub(assigned, SECRET.sub(MASK, KEY_BLOCK.sub(block, str(text))))
+    def other(m):
+        found(m[2])
+        return m[1] + MASK
+
+    text = SECRET.sub(known, KEY_BLOCK.sub(block, str(text)))
+    for pattern in OTHERS:
+        text = pattern.sub(other, text)
+    return ASSIGNED.sub(assigned, text)
+
+
+def redact(text):
+    """Mask credentials. The number of lines never changes."""
+    return _filter(text, lambda value: None)
+
+
+def secrets(text):
+    """The values `redact` masks in this text, longest first."""
+    values = set()
+    _filter(text or "", values.add)
+    return sorted(values, key=len, reverse=True)
 
 
 def clean(s, known=""):
     """Refuse a credential, except one that `known` (the original file) already holds."""
-    if any(m[0] not in (known or "") for m in SECRET.finditer(s)):
+    known = known or ""
+    keys = [m[0] for m in KEY_BLOCK.finditer(s)]
+    others = [
+        m[0] for m in SECRET.finditer(KEY_BLOCK.sub("", s))
+        if not DEV_URL.fullmatch(m[0])
+    ]  # fmt: skip
+    if any(value not in known for value in keys + others):
         raise ValueError("Contenu sensible refusé")
     return s
+
+
+def stream_filter(emit):
+    """Command output arrives in pieces: a key must stay masked across them."""
+    inside = 0
+
+    def show(text):
+        nonlocal inside
+        rows = []
+        for row in text.split("\n"):
+            if inside:
+                inside = 0 if "-----END" in row else inside - 1
+                row = MASK if row.strip() else row
+            elif re.search(PEM, row) and "-----END" not in row:
+                inside, row = 200, MASK
+            rows.append(row)
+        emit("\n".join(rows))
+
+    return show
 
 
 def scrub(o):

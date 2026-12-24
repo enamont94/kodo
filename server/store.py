@@ -264,9 +264,9 @@ def output(i, text):
 _said: dict = {}
 
 
-def partial(i, text):
+def partial(i, text, now=False):
     """Answer being streamed by the model, shown before the turn is complete."""
-    if time.monotonic() - _said.get(i, 0) < 0.7:
+    if not now and time.monotonic() - _said.get(i, 0) < 0.7:
         return
     _said[i] = time.monotonic()
     try:
@@ -291,7 +291,7 @@ def version(i):
     with db() as sql:
         row = query(
             sql,
-            "SELECT state,data,(SELECT max(seq) FROM @events WHERE job=?) FROM @jobs WHERE id=?",
+            f"SELECT state,{'data' if demo() else 'md5(data::text)'},(SELECT max(seq) FROM @events WHERE job=?) FROM @jobs WHERE id=?",
             (i, i),
         ).fetchone()
     return tuple(row or ()), streaming(i)
@@ -635,16 +635,19 @@ def housekeeping():
 
 
 def ready():
-    """Missions that can be claimed now, a few per user so that nobody is starved."""
+    """Missions that can be claimed now, a few per user. Users take turns: what each
+    was given in the last ten minutes counts against their next mission."""
+    waiting = (*READY, *BUSY, int(time.time()))
     with db() as sql:
         return [
             r[0]
             for r in query(
                 sql,
-                "SELECT id FROM (SELECT id,updated,row_number() OVER (PARTITION BY owner ORDER BY updated) AS rank FROM @jobs"
+                "SELECT id FROM (SELECT id,owner,updated,row_number() OVER (PARTITION BY owner ORDER BY updated) AS rank FROM @jobs"
                 " WHERE state IN (?,?,?,?) OR (state IN (?,?,?) AND coalesce(lease_until,0)<?)) AS waiting"
-                " WHERE rank<=4 ORDER BY rank,updated LIMIT 40",
-                (*READY, *BUSY, int(time.time())),
+                " WHERE rank<=4 ORDER BY rank+(SELECT count(*) FROM @jobs AS served WHERE served.owner=waiting.owner"
+                " AND served.updated>? AND served.state NOT IN (?,?,?,?)),updated LIMIT 40",
+                (*waiting, waiting[-1] - 600, *READY),
             ).fetchall()
         ]
 
@@ -653,19 +656,17 @@ _tidied = 0.0
 
 
 def candidates(wait=2):
-    """Missions to try, in order: the one just queued, then every waiting one."""
+    """Missions to try, fairest first. The Redis list only wakes the worker up."""
     global _tidied
-    first = []
     if not demo() and wait:
         try:
-            item = queue().blpop("kodo:jobs", timeout=wait)
-            first = [item[1]] if item else []
+            queue().blpop("kodo:jobs", timeout=wait)
         except Exception:
             time.sleep(1)
     if time.monotonic() - _tidied > 20 or not wait:
         _tidied = time.monotonic()
         housekeeping()
-    return first + [i for i in ready() if i not in first]
+    return ready()
 
 
 # Explicit action records share the ordered append-only log with terminal messages.
