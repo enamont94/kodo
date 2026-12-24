@@ -9,7 +9,7 @@ import {
   Hourglass,
   LoaderCircle,
 } from "lucide-react";
-import { Activity, Plan } from "./activity";
+import { Activity, Bubble, Plan } from "./activity";
 import { Answer } from "./answer";
 import { actionsFor } from "./actions";
 import { Button } from "./button";
@@ -166,16 +166,6 @@ function PullRequest({ job, demo }: { job: Job; demo?: boolean }) {
     </section>
   );
 }
-export function Bubble({
-  children,
-  current,
-}: {
-  children: string;
-  current?: boolean;
-}) {
-  const Tag = current ? "h2" : "div";
-  return <Tag className="bubble">{children}</Tag>;
-}
 function Sender({ job }: { job?: Job }) {
   return (
     <div className="sender">
@@ -230,7 +220,6 @@ export function Thread({
       <Bubble current>{job.prompt}</Bubble>
       <div className="reply" aria-busy={live}>
         <Sender job={job} />
-        {live && <Phase job={job} now={now} lost={lost} />}
         {job.state === "paused" && <Paused job={job} />}
         {(live || job.state === "paused") && <Plan plan={job.plan} />}
         <Activity job={job} live={live || job.state === "paused"} now={now} />
@@ -268,6 +257,7 @@ export function Thread({
             {live && <span className="caret" aria-hidden="true" />}
           </div>
         )}
+        {live && <Phase job={job} now={now} lost={lost} />}
         {job.state === "stopped" && !job.answer && (
           <p className="hint">Mission arrêtée. Aucune publication effectuée.</p>
         )}

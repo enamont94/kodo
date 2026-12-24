@@ -23,6 +23,7 @@ import { actionsFor, questionFor } from "./actions";
 import { ApiError, message, type Api } from "./api";
 import { IconButton } from "./button";
 import { Composer, type Attachment } from "./composer";
+import { Bubble } from "./activity";
 import { ConsentSheet } from "./consent";
 import { short } from "./format";
 import { Grip } from "./grip";
@@ -32,7 +33,7 @@ import { BranchSheet, RepoSheet } from "./pickers";
 import { Settings } from "./settings";
 import { useConfirm } from "./sheet";
 import { MissionRow, Sidebar, withLive } from "./sidebar";
-import { Bubble, Thread } from "./thread";
+import { Thread } from "./thread";
 import { active, type Connection, type Studio as Data } from "./types";
 import { useJob } from "./use-job";
 import { useDesktop, useOnline, type Theme } from "./use-screen";
@@ -293,6 +294,20 @@ export function Studio({
       return;
     const text = prompt;
     pinned.current = true;
+    if (steerable) {
+      setPrompt("");
+      try {
+        await call("send", repo, `/jobs/${id}/message`, { text });
+        reconnect();
+        return;
+      } catch (e) {
+        // It has just ended: the message becomes the next mission.
+        if (!(e instanceof ApiError && e.status === 409)) {
+          setPrompt(text);
+          return fail(e);
+        }
+      }
+    }
     setSent(text);
     setPrompt("");
     try {
@@ -383,13 +398,20 @@ export function Studio({
       setServices([]);
     });
 
+  const stoppable = !!job && actionsFor(job).some((a) => a.id === "stop");
+  /** The agent reads what is written now before its next turn. */
+  const steerable =
+    !demo &&
+    !!job &&
+    !job.rollback &&
+    ["queued", "resuming", "running"].includes(job.state);
   const ready =
     !!repo &&
     !!branch &&
     !pending &&
-    !running &&
+    (!running || steerable) &&
     online &&
-    prompt.trim().length >= 3;
+    prompt.trim().length >= (steerable ? 1 : 3);
   const side = (
     <Sidebar
       {...{ data, job, id, user, open }}
@@ -653,9 +675,8 @@ export function Studio({
                 }}
                 connections={project?.connections || []}
                 pending={!!pending}
-                stoppable={
-                  !!job && actionsFor(job).some((a) => a.id === "stop")
-                }
+                stoppable={stoppable}
+                steerable={steerable}
                 stop={() => act("stop")}
                 continues={
                   job?.state === "review"

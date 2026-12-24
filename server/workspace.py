@@ -283,6 +283,21 @@ class Workspace:
         return f.is_file() and bool(f.stat().st_mode & 0o111)
 
 
+def patch(path, before, after, limit=120):
+    """One edit, as shown in the conversation. The full diff is what gets approved."""
+    rows = list(difflib.unified_diff(lines(before), lines(after), n=2))[2:]
+    shown = [r.rstrip("\n") for r in masked(rows[:limit], before)]
+    head = [
+        "--- " + ("/dev/null" if before is None else "a/" + path),
+        "+++ " + ("/dev/null" if after is None else "b/" + path),
+    ]
+    return {
+        "patch": "\n".join(r[:500] for r in head + shown),
+        "additions": sum(r[0] == "+" for r in rows),
+        "deletions": sum(r[0] == "-" for r in rows),
+    }
+
+
 def masked(rows, before):
     """Hide the credentials the file already held. An addition is otherwise untouched:
     a new value is always shown to the person who approves."""

@@ -1694,6 +1694,48 @@ aside > .grip {
   margin: 4px 0;
   background: var(--surface);
 }
+.editCard {
+  overflow: hidden;
+}
+.editHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+.editHead .path {
+  flex: 1;
+}
+.editHead svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--dim);
+}
+.editCard .diffLines {
+  width: 100%;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  font: 12px/1.6 var(--mono);
+}
+.editCard .dl code {
+  flex: 1;
+  min-width: 0;
+  padding: 0 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.aside {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+}
+.aside small {
+  color: var(--dim);
+  font-size: 12px;
+}
 /* On a phone a change is approved from this view: every character must be visible,
    so lines wrap and a single line number is kept. */
 @media (max-width: 919px) {

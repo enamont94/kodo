@@ -6,7 +6,7 @@ export const maxDuration = 300;
 const routes: Record<string, RegExp> = {
   // cron and tick are server-to-server: FastAPI checks their Authorization.
   GET: /^(studio|health|status|cron|integrations|repos\/(branches|tree|file)|jobs\/[a-f0-9]{32}(\/(events|files))?)$/,
-  POST: /^(jobs|push|capture|connections|consent|tick|hooks\/[a-zA-Z0-9_-]+|jobs\/[a-f0-9]{32}\/(approve|approve_auto|merge|rollback|retry|stop|pause|resume|refresh|close|rebase))$/,
+  POST: /^(jobs|push|capture|connections|consent|tick|hooks\/[a-zA-Z0-9_-]+|jobs\/[a-f0-9]{32}\/(approve|approve_auto|merge|rollback|retry|stop|pause|resume|refresh|close|rebase|message))$/,
 };
 const params = new Set(["repo", "branch", "path", "q", "semantic"]);
 async function forward(

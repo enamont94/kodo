@@ -48,7 +48,11 @@ export function PathName({ path }: { path: string }) {
 export function TestBadge({ tests }: { tests: Tests }) {
   const [Icon, text, kind] =
     tests.status === "passed"
-      ? [CircleCheck, tests.edited ? "Tests réussis · tests modifiés" : "Tests réussis", "ok"]
+      ? [
+          CircleCheck,
+          tests.edited ? "Tests réussis · tests modifiés" : "Tests réussis",
+          "ok",
+        ]
       : tests.status === "failed"
         ? [CircleX, "Échec des tests", "bad"]
         : [CircleDashed, "Tests non exécutés", "wait"];

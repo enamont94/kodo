@@ -42,6 +42,7 @@ export function Composer({
   demo,
   running,
   stoppable,
+  steerable,
   continues,
   pending,
   ready,
@@ -65,6 +66,8 @@ export function Composer({
   running: boolean;
   /** False while publishing or merging: the server no longer accepts a stop. */
   stoppable: boolean;
+  /** The user can write to the agent while it works. */
+  steerable: boolean;
   /** Placeholder when the next message extends an existing draft or PR. */
   continues: string;
   pending: boolean;
@@ -80,6 +83,7 @@ export function Composer({
   const [recording, setRecording] = useState(false);
   const [reading, setReading] = useState(false);
   const [review, setReview] = useState(false);
+  const stops = running && !(steerable && prompt.trim());
   const tools = connections.filter((c) => Object.keys(c.tools || {}).length);
 
   useLayoutEffect(() => {
@@ -181,15 +185,17 @@ export function Composer({
         rows={1}
         enterKeyHint="enter"
         placeholder={
-          running
-            ? "Kodo travaille…"
-            : ask
-              ? "Posez une question sur le projet"
-              : continues
-                ? continues
-                : demo
-                  ? "Remplace Bonjour par Bienvenue"
-                  : "Décrivez ce qu’il faut changer"
+          steerable
+            ? "Ajoutez une précision"
+            : running
+              ? "Kodo travaille…"
+              : ask
+                ? "Posez une question sur le projet"
+                : continues
+                  ? continues
+                  : demo
+                    ? "Remplace Bonjour par Bienvenue"
+                    : "Décrivez ce qu’il faut changer"
         }
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
@@ -268,14 +274,20 @@ export function Composer({
         </IconButton>
         <button
           type="button"
-          className={"go" + (running ? " stop" : "")}
-          aria-label={running ? "Arrêter la mission" : "Lancer la mission"}
-          disabled={running ? pending || !stoppable : !ready}
-          onClick={running ? stop : send}
+          className={"go" + (stops ? " stop" : "")}
+          aria-label={
+            stops
+              ? "Arrêter la mission"
+              : running
+                ? "Envoyer à Kodo"
+                : "Lancer la mission"
+          }
+          disabled={stops ? pending || !stoppable : !ready}
+          onClick={stops ? stop : send}
         >
           {pending ? (
             <LoaderCircle className="spin" />
-          ) : running ? (
+          ) : stops ? (
             <span className="stopGlyph" />
           ) : (
             <ArrowUp />

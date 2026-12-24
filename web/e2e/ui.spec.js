@@ -675,9 +675,9 @@ deleted file mode 100644
   await page.goto("/?job=" + ID);
   await expect(page.getByText("Approuver et ouvrir une PR")).toHaveCount(0);
   await page.getByRole("button", { name: "Mettre à jour" }).click();
-  await expect.poll(() => server.calls.map((c) => c[0])).toContain(
-    `/jobs/${ID}/rebase`,
-  );
+  await expect
+    .poll(() => server.calls.map((c) => c[0]))
+    .toContain(`/jobs/${ID}/rebase`);
   await page.getByText("Voir le diff").click();
   await expect(page.locator(".dl code").nth(1)).toContainText("⟦U+202E⟧");
   await expect(page.getByText("Supprimé").first()).toBeAttached();
@@ -689,7 +689,8 @@ test("[API simulée] réessayer sans autorisation ouvre l’accord puis relance"
 }) => {
   const failed = job({
     state: "failed",
-    error: "Lecture du dépôt par Gemini non autorisée. Autorisez-la, puis relancez.",
+    error:
+      "Lecture du dépôt par Gemini non autorisée. Autorisez-la, puis relancez.",
   });
   const server = await mock(page, {
     studio: studio({}, false),
@@ -705,4 +706,104 @@ test("[API simulée] réessayer sans autorisation ouvre l’accord puis relance"
   await expect
     .poll(() => server.calls.map((c) => c[0]))
     .toEqual([`/jobs/${ID}/retry`, "/consent", `/jobs/${ID}/retry`]);
+});
+
+const told = () => [
+  {
+    ...steps()[0],
+    id: "m1",
+    kind: "model",
+    label: "Gemini",
+    status: "completed",
+    duration: 900,
+    text: "Je commence par lire le calcul du total.",
+  },
+  ...steps()
+    .slice(0, 4)
+    .map((s) => ({ ...s, status: "completed", duration: 80 })),
+  {
+    ...steps()[0],
+    id: "u1",
+    kind: "message",
+    label: "Pense aussi aux paniers vides",
+    status: "completed",
+  },
+  {
+    ...steps()[0],
+    id: "m2",
+    kind: "model",
+    label: "Gemini",
+    status: "completed",
+    duration: 900,
+    text: "La remise n’est pas bornée. Je corrige `total()`.",
+  },
+  {
+    ...steps()[0],
+    id: "e1",
+    kind: "edit",
+    label: "Modification de src/cart/total.ts",
+    files: ["src/cart/total.ts"],
+    status: "completed",
+    duration: 40,
+    additions: 2,
+    deletions: 1,
+    patch: DIFF.split("\n").slice(2, 11).join("\n"),
+  },
+];
+test.describe("fil de travail", () => {
+  test.use({ colorScheme: "dark" });
+  test("[API simulée] on écrit à Kodo pendant qu’il travaille", async ({
+    page,
+  }) => {
+    const server = await mock(page, {
+      jobs: { [ID]: job({ steps: told(), plan: [], phase: "running" }) },
+      post: (path, body, s) => {
+        if (!path.endsWith("/message")) return;
+        const step = {
+          ...told()[5],
+          id: "u2",
+          label: body.text,
+          status: "queued",
+        };
+        s.jobs[ID] = job({ steps: [...told(), step], plan: [] });
+        return { body: { id: ID } };
+      },
+    });
+    await page.goto("/?job=" + ID);
+    await expect(page.getByText("Je commence par lire")).toBeVisible();
+    await expect(page.locator(".editCard")).toContainText("Math.max(0");
+    await expect(page.locator(".fold")).toContainText("lecture");
+    await expect(page.getByLabel("Arrêter la mission")).toBeEnabled();
+    await mission(page).fill("Et ajoute un test");
+    await page.getByLabel("Envoyer à Kodo").click();
+    await expect(page.getByText("Lu à la prochaine étape")).toBeVisible();
+    await expect(page.getByLabel("Arrêter la mission")).toBeEnabled();
+    await expect(mission(page)).toHaveValue("");
+    expect(server.calls).toEqual([
+      [`/jobs/${ID}/message`, { text: "Et ajoute un test" }],
+    ]);
+    await fits(page);
+    await shot(page, "mobile-dark-steer");
+  });
+});
+
+test("[API simulée] un message arrivé trop tard devient la suite", async ({
+  page,
+}) => {
+  const server = await mock(page, {
+    jobs: { [ID]: job() },
+    post: (path, _, s) => {
+      if (path.endsWith("/message"))
+        return { status: 409, body: { detail: "La mission est terminée" } };
+      s.jobs[NEXT] = job({ id: NEXT, prompt: "Et ajoute un test" });
+      return { body: { id: NEXT } };
+    },
+  });
+  await page.goto("/?job=" + ID);
+  await expect(page.locator(".phase")).toBeVisible();
+  await mission(page).fill("Et ajoute un test");
+  await page.getByLabel("Envoyer à Kodo").click();
+  await expect(page).toHaveURL(new RegExp("job=" + NEXT));
+  expect(server.calls[1][0]).toBe("/jobs");
+  expect(server.calls[1][1].parent).toBe(ID);
 });

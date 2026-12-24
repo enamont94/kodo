@@ -8,7 +8,7 @@ import json
 import shutil
 import time
 
-from . import gateway, hub, scm, store
+from . import gateway, hub, scm, store, workspace
 from .sandbox import Sandbox
 
 MAX_FIXES = 3
@@ -299,6 +299,7 @@ class Mission:
             calls = [p["functionCall"] for p in parts if "functionCall" in p]
             text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
             out["output"] = (text or ", ".join(c["name"] for c in calls))[:2000]
+            out["text"] = text.strip()[:6000]
             self.last = [out["id"]]
         j.pop("outages", None)
         store.partial(self.i, "", now=True)
@@ -318,6 +319,7 @@ class Mission:
         if n > 6:
             raise RuntimeError("Boucle détectée : même action répétée sans progrès")
         failure = result = None
+        self.patch = {}
         try:
             with self.step(kind, label(name, args), input=json.dumps(args, ensure_ascii=False)[:2000],
                            files=[str(args["path"])] if args.get("path") else None) as out:  # fmt: skip
@@ -338,6 +340,8 @@ class Mission:
                 finally:
                     node = out["id"]
                 out["output"] = result[:2000]
+                if kind == "edit":
+                    out.update(self.patch)
         except ValueError:
             result = "ERREUR : " + (failure or "arguments invalides")
         response = {"name": name, "response": {"result": gateway.redact(result)}}
@@ -371,6 +375,7 @@ class Mission:
             code, text = self.sandbox().exec(command)
             return f"[code de sortie {code}]\n{text}"
         self.phase("fixing" if self.fixes else "running")
+        before = ws._text(workspace.check(args["path"], write=True))
         if name == "edit_file":
             out = ws.edit(args["path"], str(args["old"]), str(args["new"]))
         elif name == "write_file":
@@ -379,6 +384,7 @@ class Mission:
             out = ws.delete(args["path"])
         if len(ws.changes) > 60:
             raise RuntimeError("Trop de fichiers modifiés pour une seule mission")
+        self.patch = workspace.patch(args["path"], before, ws._text(args["path"]))
         return out
 
     # --- verification --------------------------------------------------------
@@ -515,6 +521,25 @@ class Mission:
 
     # --- entry points --------------------------------------------------------
 
+    def hear(self):
+        """Take in what the user wrote meanwhile, between two turns."""
+        new = store.unheard(self.j)
+        if not new:
+            return False
+        part = {
+            "text": "[Message from the user, sent while you were working]\n"
+            + "\n\n".join(gateway.redact(text) for _, text, _ in new)
+        }
+        if self.contents[-1]["role"] == "user":
+            self.contents[-1]["parts"].append(part)
+        else:
+            self.contents.append({"role": "user", "parts": [part]})
+        self.j["heard"] = self.j.get("heard", []) + [m[0] for m in new]
+        self.save()
+        for key, text, _ in new:
+            store.trace(self.i, "message", text, "completed", key)
+        return True
+
     def solve(self):
         j = self.j
         if j.get("rebase"):
@@ -532,6 +557,7 @@ class Mission:
             if self.contents[-1]["role"] == "user":
                 if self.out_of_slice(100):
                     raise Yield()
+                self.hear()
                 calls, text = self.think()
                 self.save()
             else:
@@ -552,6 +578,8 @@ class Mission:
                 self.last = nodes
                 self.contents.append({"role": "user", "parts": parts})
                 self.save()
+                continue
+            if self.hear():
                 continue
             j["answer"] = gateway.redact(text).strip()[:20000]
             changed = self.ws.changes if self.ws else self.changes

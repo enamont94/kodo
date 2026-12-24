@@ -13,6 +13,12 @@ export type Step = {
   proof?: string;
   source?: string;
   error?: string;
+  /** What the model wrote in this turn, before calling its tools. */
+  text?: string;
+  /** One edit, as a unified diff that may be cut. */
+  patch?: string;
+  additions?: number;
+  deletions?: number;
   run_id?: string | number;
 };
 export type Summary = {

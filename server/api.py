@@ -282,6 +282,18 @@ class Mission(BaseModel):
     services: list[str] = Field(default_factory=list, max_length=10)
 
 
+def refuse_secrets(text, extra=""):
+    if gateway.SECRET.search(text + "\n" + extra) or gateway.MASK in (
+        gateway.redact(text)
+    ):
+        raise HTTPException(422, "Secret potentiel détecté. Retirez-le de la demande.")
+
+
+def said(j):
+    """The request, with what the user added while the mission was running."""
+    return "\n\n".join([j["prompt"], *(m[1] for m in store.messages(j["id"]))])
+
+
 def consented(user, repo, cfg):
     """412 makes the interface ask, then send the same request again."""
     if not store.shared(user, repo, cfg):
@@ -292,10 +304,7 @@ def consented(user, repo, cfg):
 def create(m: Mission, tasks: BackgroundTasks, user=Depends(auth)):
     cfg = project(user, m.repo)
     allowed_branch(cfg, m.branch)
-    if gateway.SECRET.search(m.prompt + "\n" + m.attachment) or gateway.MASK in (
-        gateway.redact(m.prompt)
-    ):
-        raise HTTPException(422, "Secret potentiel détecté. Retirez-le de la demande.")
+    refuse_secrets(m.prompt, m.attachment)
     if any(n not in cfg.get("connections", {}) for n in m.services):
         raise HTTPException(403, "Service interdit")
     consented(user, m.repo, cfg)
@@ -309,7 +318,7 @@ def create(m: Mission, tasks: BackgroundTasks, user=Depends(auth)):
             prev.get("thread", [])
             + [
                 {
-                    "prompt": prev["prompt"],
+                    "prompt": said(prev),
                     "answer": prev.get("answer") or prev.get("error") or prev["state"],
                     "sha": prev.get("sha"),
                 }
@@ -487,6 +496,36 @@ TRANSITIONS = {
 }
 
 
+class Message(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+
+
+STEERABLE = ("queued", "resuming", "running")
+
+
+@app.post("/jobs/{i}/message")
+def steer(m: Message, tasks: BackgroundTasks, j=Depends(owned)):
+    """Write to the agent while it works: it reads the message before its next turn."""
+    if store.demo() or j["state"] not in STEERABLE or j.get("rollback"):
+        raise HTTPException(409, "La mission est terminée")
+    refuse_secrets(m.text)
+    if len(store.unheard(j)) >= 10:
+        raise HTTPException(429, "Trop de messages en attente")
+    key = store.trace(j["id"], "message", m.text.strip(), "queued")
+    now = store.get(j["id"])
+    if now["state"] in ("answered", "review"):
+        # It finished in between. Whichever of the worker and this request comes
+        # first puts the mission back to work.
+        store.change(now, "queued")
+        now = store.get(j["id"])
+    if now["state"] not in (*STEERABLE, "pausing", "paused"):
+        store.trace(j["id"], "message", m.text.strip(), "cancelled", key)
+        raise HTTPException(409, "La mission vient de se terminer")
+    if now["state"] == "queued":
+        background(tasks, j["id"])
+    return {"id": j["id"]}
+
+
 @app.post("/jobs/{i}/{action}")
 def act(action: str, tasks: BackgroundTasks, j=Depends(owned)):
     s = j["state"]
@@ -512,6 +551,7 @@ def act(action: str, tasks: BackgroundTasks, j=Depends(owned)):
             raise HTTPException(409, "Cette mission ne peut pas être relancée")
         keep = ("repo", "branch", "prompt", "attachment", "ask", "services", "thread", "parent", "rollback")  # fmt: skip
         data = {k: j[k] for k in keep if k in j}
+        data["prompt"] = said(j)
         if not store.demo() and not j.get("rollback"):
             # Unfinished edits are kept; a draft the user rejected starts over.
             continue_from(j, data, draft=s in ("failed", "interrupted"))

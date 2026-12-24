@@ -121,6 +121,8 @@ def run(i, executes=False, slice_seconds=0):
             # A pause arrived meanwhile: finished work wins, otherwise pause.
             j["state"] = "pausing"
             store.change(j, "paused" if state == "queued" else state, lease=lease)
+        elif state in ("answered", "review") and store.unheard(j):
+            store.change(j, "queued")  # the user wrote something at the last moment
     return True
 
 

@@ -3,6 +3,8 @@
 ## Non publié (candidate 1.0.0)
 
 ### Ajouté
+- Écrire à Kodo pendant qu’il travaille : le message est lu avant l’étape suivante.
+- Fil de travail : explications de l’agent, outils regroupés et diff de chaque modification dans la conversation.
 - Boucle agentique réelle : Gemini reçoit des outils (lister, chercher, lire, éditer, créer, supprimer, exécuter) au lieu d’un appel unique.
 - Exécution dans l’API Vercel par tranches enchaînées, avec bail, point de reprise après chaque outil et réveil planifié. Fermer l’application n’arrête plus la mission.
 - Conteneur Docker par mission : installation des dépendances, puis commandes et tests réels hors réseau, correction en trois essais.
@@ -17,6 +19,7 @@
 - GitHub Actions n’est utilisé que si `KODO_ALLOW_ACTIONS=1`.
 
 ### Corrigé
+- Reprendre ou relancer une ancienne mission demande l’autorisation Gemini manquante au lieu d’échouer.
 - Le code du dépôt n’était jamais transmis au modèle, et aucune publication n’était possible depuis la production.
 - L’API pouvait écraser les données écrites par le worker.
 - Le filtre de secrets bloquait du code ordinaire ; il cible maintenant des formats précis.

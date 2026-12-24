@@ -743,6 +743,29 @@ def timeline(i):
     return logs[-400:], list(steps.values())
 
 
+def messages(i):
+    """What the user wrote while the mission was running: [(id, text, status)]."""
+    with db() as sql:
+        rows = query(
+            sql,
+            "SELECT msg FROM @events WHERE job=? AND msg LIKE ? ORDER BY seq",
+            (i, '@KODO:%"kind": "message"%'),
+        ).fetchall()
+    out = {}
+    for (msg,) in rows:
+        row = json.loads(msg[6:])
+        if row.get("kind") == "message":
+            out[row["id"]] = (row["id"], row["label"], row["status"])
+    return list(out.values())
+
+
+def unheard(j):
+    """Messages the agent has not read. `heard` is saved with its checkpoint, so a
+    message is neither lost nor read twice when a worker dies."""
+    heard = j.get("heard", [])
+    return [m for m in messages(j["id"]) if m[2] == "queued" and m[0] not in heard]
+
+
 def save_setting(user, key, value):
     with db() as sql:
         query(
