@@ -7,9 +7,10 @@ Trois niveaux à ne pas confondre : **réel** (service tiers contacté), **inté
 | Lecture d’un dépôt : branches, arbre, fichiers, archive | réel | réussi sur `enamont94/kodo` |
 | Prévisualisation Vercel : build, santé, PostgreSQL, Redis, GitHub App, catalogue Gemini | réel | réussi |
 | Production : réveil planifié authentifié, écran de connexion au format iPhone (Chromium) | réel | réussi |
-| Moteur, reprise, quota, publication, conflits, retour arrière, isolation des comptes | intégration | 210 tests réussis, dont les régressions des deux audits |
+| Moteur, reprise, quota, publication, conflits, retour arrière, isolation des comptes | intégration | 231 tests réussis, dont les régressions des deux audits |
 | Conteneur : tests réels, correction, réseau coupé, arrêt, nettoyage | intégration | réussi |
-| Interface mobile et ordinateur, Chromium | simulé | 25 tests réussis |
+| Interface mobile et ordinateur, Chromium, Firefox et WebKit | simulé | 75 tests réussis dans la CI |
+| Worker GitHub Actions : identité signée, PostgreSQL et Redis de production | réel | run 51649810314 réussi, sans mission à traiter |
 | Démo locale complète, Chromium | intégration | 2 tests réussis |
 
 ## Non vérifié
@@ -18,8 +19,8 @@ Trois niveaux à ne pas confondre : **réel** (service tiers contacté), **inté
 - Commit et pull request sur le vrai GitHub par la GitHub App.
 - Connexion Supabase d’un utilisateur dans la nouvelle interface.
 - Installation de dépendances npm et PyPI dans le conteneur (réseau absent de l’environnement de test).
-- Worker sur GitHub Actions et sur un serveur dédié.
-- Firefox, WebKit et un véritable iPhone.
+- Mission complète sur le worker GitHub Actions ; worker sur un serveur dédié.
+- Un véritable iPhone.
 
 ## Audits indépendants
 

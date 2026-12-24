@@ -3,6 +3,8 @@
 ## Non publié (candidate 1.0.0)
 
 ### Ajouté
+- Worker GitHub Actions sans secret stocké : identité signée par GitHub, clé de la GitHub App conservée sur le serveur, journaux publics sans donnée privée.
+- Analyse CodeQL, mises à jour Dependabot, actions et dépendances du worker épinglées par empreinte.
 - Écrire à Kodo pendant qu’il travaille : le message est lu avant l’étape suivante.
 - Fil de travail : explications de l’agent, outils regroupés et diff de chaque modification dans la conversation.
 - Boucle agentique réelle : Gemini reçoit des outils (lister, chercher, lire, éditer, créer, supprimer, exécuter) au lieu d’un appel unique.
